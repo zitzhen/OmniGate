@@ -6,6 +6,7 @@ import { auth } from "./routes/auth";
 import { purgeExpiredSessions } from "./lib/auth";
 import { keys } from "./routes/keys";
 import { api, admin } from "./routes/api";
+import { workbuddy } from "./routes/workbuddy";
 import { openai } from "./routes/openai";
 
 const app = new Hono<AppEnv>();
@@ -36,6 +37,7 @@ app.get("/healthz", (c) => c.json({ ok: true, service: "ominigate", version: "0.
 app.route("/api/auth", auth);
 app.route("/api/keys", keys);
 app.route("/api/admin", admin);
+app.route("/api/workbuddy", workbuddy);
 app.route("/api", api);
 
 /** The OpenAI-compatible surface every existing client already understands. */
