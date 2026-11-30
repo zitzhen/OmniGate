@@ -70,6 +70,7 @@ export async function renderUpstreams(root, { onChange } = {}) {
             { class: "md-row", style: { gap: "8px" } },
             h("strong", {}, upstream.name),
             h("span", { class: "md-chip md-chip--primary mono" }, upstream.alias),
+            upstream.kind === "workbuddy" ? h("span", { class: "md-chip" }, icon("plug", 14), "WorkBuddy") : null,
             upstream.isDefault ? h("span", { class: "md-chip md-chip--success" }, "Default") : null,
             upstream.enabled ? null : h("span", { class: "md-chip md-chip--warning" }, "Disabled"),
           ),
@@ -201,12 +202,20 @@ export async function renderUpstreams(root, { onChange } = {}) {
     const enabled = h("input", { type: "checkbox", name: "enabled", checked: upstream?.enabled ?? true });
     const streamUsage = h("input", { type: "checkbox", name: "streamUsage", checked: upstream?.streamUsage ?? true });
 
+    const kind = h(
+      "select",
+      { class: "md-select", name: "kind" },
+      h("option", { value: "openai", selected: (upstream?.kind ?? "openai") === "openai" }, "OpenAI-compatible"),
+      h("option", { value: "workbuddy", selected: upstream?.kind === "workbuddy" }, "WorkBuddy (account pool)"),
+    );
+
     const saved = await openDialog({
       title: upstream ? "Edit upstream" : "Add upstream",
       confirmLabel: upstream ? "Save changes" : "Add upstream",
       body: [
         name.node,
         alias.node,
+        kindField(kind),
         baseUrl.node,
         apiKey.node,
         h(
@@ -214,7 +223,7 @@ export async function renderUpstreams(root, { onChange } = {}) {
           { class: "md-field" },
           h("label", { class: "md-field__label" }, "Models"),
           models,
-          h("span", { class: "md-field__hint" }, "Comma separated. The first model is used by the Test button."),
+          h("span", { class: "md-field__hint" }, "Comma separated. Leave empty for WorkBuddy to use its live catalogue."),
         ),
         toggle("Use as default upstream", isDefault),
         toggle("Enabled", enabled),
@@ -229,6 +238,7 @@ export async function renderUpstreams(root, { onChange } = {}) {
           isDefault: isDefault.checked,
           enabled: enabled.checked,
           streamUsage: streamUsage.checked,
+          kind: kind.value,
         };
         const key = apiKey.input.value.trim();
         if (key !== "") payload.apiKey = key;
@@ -250,5 +260,19 @@ function toggle(label, input) {
     input,
     h("span", { class: "md-switch__track", "aria-hidden": "true" }),
     h("span", {}, label),
+  );
+}
+
+function kindField(kind) {
+  return h(
+    "div",
+    { class: "md-field" },
+    h("label", { class: "md-field__label" }, "Type"),
+    kind,
+    h(
+      "span",
+      { class: "md-field__hint" },
+      "WorkBuddy routes through the account pool you configure on the WorkBuddy page, instead of a static base URL.",
+    ),
   );
 }
