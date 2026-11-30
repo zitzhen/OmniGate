@@ -101,3 +101,11 @@ export function parseModels(models: string | null): string[] {
     .map((model) => model.trim())
     .filter((model) => model !== "");
 }
+
+/** The two aliases the WorkBuddy adapter reserves per region. */
+export const WORKBUDDY_CN_ALIAS = "workbuddy";
+export const WORKBUDDY_GLOBAL_ALIAS = "workbuddy-ai";
+
+export function isWorkBuddyAlias(alias: string): boolean {
+  return alias === WORKBUDDY_CN_ALIAS || alias === WORKBUDDY_GLOBAL_ALIAS;
+}
