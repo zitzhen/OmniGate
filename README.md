@@ -21,20 +21,26 @@ standard OpenAI — so any client works on day one.
 
 - **Standard OpenAI surface** — `/v1/chat/completions`, `/v1/completions`,
   `/v1/embeddings`, `/v1/models`, plus a generic relay for anything else.
+- **WorkBuddy adapter** — WorkBuddy (CN and Global) has no public OpenAI API;
+  OmniGate speaks its private `/v2/chat/completions` protocol on your behalf
+  with the required client-impersonation headers, so any OpenAI client works
+  without the `dsh-hyperworkbuddy` plugin.
+- **Two WorkBuddy auth modes** — link an account via the official browser
+  device-flow, or paste an access/refresh token directly.
 - **Streaming, byte-for-byte** — SSE is forwarded untouched, with token usage
   scraped transparently so usage stays accurate.
 - **Model routing** — `alias/model` pins a request to a specific upstream;
   slash-containing model ids (`anthropic/claude-3-5-sonnet`) pass through intact.
 - **API keys** — mint `sk-og-…` keys in the console; only a SHA-256 hash is
   stored, and revocation is instant.
-- **Multi-user console** — sign up, manage keys and upstreams; the first
-  account becomes the administrator.
+- **Multi-user console** — sign up, manage keys, upstreams and WorkBuddy
+  accounts; the first account becomes the administrator.
 - **Per-account usage** — request counts, token totals, daily buckets and a
   live request log, all tenant-isolated.
 - **Material Design 3 console** — the browser UI is served from the same
   Worker, no separate frontend to deploy.
-- **D1 for everything** — accounts, keys, upstreams and usage live in a single
-  Cloudflare D1 database.
+- **D1 for everything** — accounts, keys, upstreams, WorkBuddy credentials and
+  usage live in a single Cloudflare D1 database.
 
 ## Quick start
 
@@ -101,6 +107,44 @@ const reply = await client.chat.completions.create({
 });
 ```
 
+## WorkBuddy
+
+WorkBuddy (CN) and WorkBuddy AI (Global) expose **no public OpenAI API** — they
+speak a private protocol at `POST /v2/chat/completions` that is gated by
+client-impersonation headers and only accepts streaming. OmniGate replicates
+that protocol so a standard OpenAI client can use WorkBuddy without installing
+the `dsh-hyperworkbuddy` plugin.
+
+### Two ways to connect an account
+
+1. **Link via browser (device flow)** — on the console's **WorkBuddy** page,
+   click *Link CN account* or *Link Global account*. OmniGate requests an
+   authorization URL, opens it in your browser, and polls until you finish
+   signing in, then stores the resulting `accessToken` + `refreshToken`.
+
+2. **Paste an access token** — click *Import token*, choose the region, and
+   paste an `accessToken` (and optional `refreshToken`). The uid is decoded
+   from the token's JWT when not supplied.
+
+Accounts are stored per OmniGate user, encrypted with AES-GCM using the
+`SECRET` binding, and are never returned to the browser after creation.
+
+### Routing WorkBuddy traffic
+
+1. On the **Upstreams** page, add an upstream with type **WorkBuddy** (alias
+   `workbuddy` for CN, `workbuddy-ai` for Global) and make it the default, or
+   pin an API key to it.
+2. Configure at least one WorkBuddy account for that region.
+3. Requests to that upstream are rewritten to the private protocol (with
+   `stream` forced on, `developer`→`system`, channel-phrase neutralization, and
+   the full impersonation header set) and the streamed reply is relayed back as
+   standard OpenAI SSE. `GET /v1/models` serves the account's live catalogue
+   from the private `/v3/config`.
+
+> **Disclaimer** — WorkBuddy's private interface is unofficial and subject to
+> change or account-level blocking. Use only your own account and respect its
+> terms of service.
+
 ## How it works
 
 ```
@@ -137,17 +181,18 @@ npm run typecheck
 ## Project layout
 
 ```
-migrations/          D1 schema (single migration)
+migrations/          D1 schema (initial + WorkBuddy accounts)
 public/              Material Design console (no build step)
   index.html         console shell
   app.css            M3 design tokens & components
-  js/                console application
+  js/                console application (incl. WorkBuddy page)
 src/
   index.ts           Worker entrypoint (routing, CORS, errors)
   types.ts           bindings & shared row types
   lib/               crypto, auth, keys, http, settings, usage
   gateway/           upstream resolution, proxy, SSE passthrough
-  routes/            /v1, /api (auth, keys, upstreams, admin)
+    workbuddy/       WorkBuddy client, variants, accounts, dispatch
+  routes/            /v1, /api (auth, keys, upstreams, admin, workbuddy)
 test/                vitest suite (runs against D1 + mocked upstreams)
 ```
 
