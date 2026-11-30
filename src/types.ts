@@ -47,8 +47,44 @@ export interface UpstreamRow {
   is_default: number;
   stream_usage: number;
   enabled: number;
+  kind: "openai" | "workbuddy";
   created_at: string;
   updated_at: string;
+}
+
+export type WorkBuddyRegion = "cn" | "global";
+
+/** A stored WorkBuddy account, owned by one OmniGate user. */
+export interface WorkBuddyAccountRow {
+  id: string;
+  user_id: string;
+  region: WorkBuddyRegion;
+  label: string;
+  uid: string;
+  enterprise_id: string;
+  domain: string;
+  access_token_enc: string;
+  refresh_token_enc: string | null;
+  expires_at_ms: number;
+  refresh_expires_ms: number;
+  enabled: number;
+  created_at: string;
+  updated_at: string;
+  last_used_at: string | null;
+  last_error: string | null;
+}
+
+/** A decrypted, in-memory WorkBuddy credential. */
+export interface WorkBuddyCredential {
+  id: string;
+  region: WorkBuddyRegion;
+  uid: string;
+  enterpriseId: string;
+  domain: string;
+  accessToken: string;
+  refreshToken: string;
+  expiresAtMs: number;
+  refreshExpiresAtMs: number;
 }
 
 export interface UsageLogRow {
