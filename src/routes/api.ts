@@ -38,6 +38,7 @@ interface UpstreamPayload {
   isDefault?: unknown;
   streamUsage?: unknown;
   enabled?: unknown;
+  kind?: unknown;
 }
 
 function serializeUpstream(row: UpstreamRow) {
@@ -50,6 +51,7 @@ function serializeUpstream(row: UpstreamRow) {
     isDefault: row.is_default === 1,
     streamUsage: row.stream_usage === 1,
     enabled: row.enabled === 1,
+    kind: row.kind,
     hasCredential: (row.api_key_enc ?? "") !== "",
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -115,6 +117,7 @@ api.post("/upstreams", async (c) => {
   const rawKey = typeof body.apiKey === "string" ? body.apiKey.trim() : "";
   const models = typeof body.models === "string" ? body.models.trim() || null : null;
   const isDefault = body.isDefault === true;
+  const kind = body.kind === "workbuddy" ? "workbuddy" : "openai";
   const now = new Date().toISOString();
   const id = randomId();
 
@@ -123,8 +126,8 @@ api.post("/upstreams", async (c) => {
   }
   await c.env.DB.prepare(
     `INSERT INTO upstreams
-       (id, user_id, name, alias, base_url, api_key_enc, models, is_default, stream_usage, enabled, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       (id, user_id, name, alias, base_url, api_key_enc, models, is_default, stream_usage, enabled, kind, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   )
     .bind(
       id,
@@ -137,6 +140,7 @@ api.post("/upstreams", async (c) => {
       isDefault ? 1 : 0,
       body.streamUsage === false ? 0 : 1,
       body.enabled === false ? 0 : 1,
+      kind,
       now,
       now,
     )
@@ -186,6 +190,13 @@ api.patch("/upstreams/:id", async (c) => {
   if (body.enabled !== undefined) {
     sets.push("enabled = ?");
     values.push(body.enabled === false ? 0 : 1);
+  }
+  if (body.kind !== undefined) {
+    if (body.kind !== "openai" && body.kind !== "workbuddy") {
+      throw new ApiError(400, "`kind` must be `openai` or `workbuddy`", "invalid_request_error", "invalid_kind");
+    }
+    sets.push("kind = ?");
+    values.push(body.kind);
   }
   if (body.isDefault === true) {
     await c.env.DB.prepare("UPDATE upstreams SET is_default = 0 WHERE user_id = ?").bind(user.id).run();

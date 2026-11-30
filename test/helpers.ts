@@ -22,7 +22,17 @@ beforeAll(async () => {
 });
 
 beforeEach(async () => {
-  for (const table of ["sessions", "api_keys", "upstreams", "usage_logs", "usage_counters", "settings", "users"]) {
+  for (const table of [
+    "sessions",
+    "api_keys",
+    "upstreams",
+    "usage_logs",
+    "usage_counters",
+    "settings",
+    "users",
+    "workbuddy_accounts",
+    "workbuddy_logins",
+  ]) {
     await testEnv.DB.prepare(`DELETE FROM ${table}`).run();
   }
   vi.stubGlobal("fetch", () => {

@@ -6,6 +6,7 @@ import { ApiError, readJson } from "../lib/http";
 import { extractBearer } from "../lib/keys";
 import { authenticateApiKey, buildUpstreamUrl, handleGatewayRequest, splitModelRoute } from "../gateway/proxy";
 import { listUpstreams, parseModels, upstreamByAlias, upstreamCredential } from "../gateway/upstream";
+import { handleWorkBuddyRequest } from "../gateway/workbuddy/proxy";
 
 export const openai = new Hono<AppEnv>();
 
@@ -59,10 +60,17 @@ async function relay(c: Context<AppEnv>, path: string): Promise<Response> {
   const gateway = gatewayOf(c);
   const body = await readJson<Record<string, unknown>>(c);
   const { upstream, model, bareModel } = await resolveUpstream(c, gateway, body.model);
+  const stream = body.stream === true;
+  if (upstream.kind === "workbuddy") {
+    return handleWorkBuddyRequest(c, gateway, upstream, {
+      model,
+      body: { ...body, model: bareModel },
+    });
+  }
   return handleGatewayRequest(
     c,
     gateway,
-    { path, body: { ...body, model: bareModel }, model, stream: body.stream === true },
+    { path, body: { ...body, model: bareModel }, model, stream },
     upstream,
   );
 }
@@ -149,14 +157,23 @@ async function modelList(db: D1Database, gateway: GatewayContext): Promise<Model
 }
 
 /**
- * Serves the catalogue, or — when the operator has not listed any model —
- * relays the upstream's own `/v1/models` so clients that enumerate models keep
- * working out of the box. A failing upstream yields an empty list rather than
- * an error, because an empty catalogue is a valid answer.
+ * Serves the catalogue. For a WorkBuddy upstream with no statically listed
+ * models, fetch the live catalogue from the account's region.
  */
 async function listModels(c: Context<AppEnv>, gateway: GatewayContext): Promise<Response> {
   const data = await modelList(c.env.DB, gateway);
   if (data.length > 0) return Response.json({ object: "list", data });
+
+  if (gateway.upstream.kind === "workbuddy") {
+    const region = gateway.upstream.alias === "workbuddy-ai" ? "global" : "cn";
+    const { workbuddyCatalog } = await import("../gateway/workbuddy/proxy");
+    const models = await workbuddyCatalog(c, gateway.user.id, region);
+    const created = Math.floor(Date.now() / 1000);
+    return Response.json({
+      object: "list",
+      data: models.map((model) => ({ id: model.id, object: "model", created, owned_by: gateway.upstream.alias })),
+    });
+  }
 
   const relayed = await relayModelList(c, gateway);
   if (relayed) return relayed;

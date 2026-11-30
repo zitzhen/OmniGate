@@ -60,4 +60,15 @@ export const api = {
   listUsers: () => request("/api/admin/users"),
   createUser: (body) => request("/api/admin/users", { method: "POST", body }),
   updateUser: (id, body) => request(`/api/admin/users/${id}`, { method: "PATCH", body }),
+
+  // workbuddy
+  listWorkBuddyAccounts: () => request("/api/workbuddy/accounts"),
+  importWorkBuddyAccount: (body) => request("/api/workbuddy/accounts", { method: "POST", body }),
+  deleteWorkBuddyAccount: (id) => request(`/api/workbuddy/accounts/${id}`, { method: "DELETE" }),
+  setWorkBuddyAccountEnabled: (id, enabled) =>
+    request(`/api/workbuddy/accounts/${id}/enabled`, { method: "POST", body: { enabled } }),
+  workbuddyLoginStart: (region) => request("/api/workbuddy/login/start", { method: "POST", body: { region } }),
+  workbuddyLoginPoll: (state) => request(`/api/workbuddy/login/poll?state=${encodeURIComponent(state)}`),
+  workbuddyCatalog: (region) => request(`/api/workbuddy/catalog?region=${encodeURIComponent(region)}`),
+  workbuddyCheckin: (id) => request(`/api/workbuddy/accounts/${id}/checkin`, { method: "POST" }),
 };

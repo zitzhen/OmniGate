@@ -7,6 +7,7 @@ import { renderAuth } from "./views/auth.js";
 import { renderOverview } from "./views/overview.js";
 import { renderKeys } from "./views/keys.js";
 import { renderUpstreams } from "./views/upstreams.js";
+import { renderWorkBuddy } from "./views/workbuddy.js";
 import { renderUsage } from "./views/usage.js";
 import { renderUsers } from "./views/users.js";
 import { renderSettings } from "./views/settings.js";
@@ -16,6 +17,7 @@ const ROUTES = [
   { id: "overview", label: "Overview", icon: "overview", render: renderOverview },
   { id: "keys", label: "API keys", icon: "key", render: renderKeys },
   { id: "upstreams", label: "Upstreams", icon: "upstream", render: renderUpstreams },
+  { id: "workbuddy", label: "WorkBuddy", icon: "plug", render: renderWorkBuddy },
   { id: "usage", label: "Usage", icon: "chart", render: renderUsage },
   { id: "users", label: "Users", icon: "users", adminOnly: true, render: renderUsers },
   { id: "settings", label: "Settings", icon: "settings", render: renderSettings },
