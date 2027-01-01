@@ -492,11 +492,50 @@
   // -------------------------------------------------------------------------
   // Conversations
   // -------------------------------------------------------------------------
+  function formatApiKeyCell(c) {
+    if (c.api_key_name) {
+      return `<div>${esc(c.api_key_name)}</div>${c.api_key_hint ? `<div class="small-text muted"><code>${esc(c.api_key_hint)}</code></div>` : ""}`;
+    }
+    if (c.api_key_id) {
+      return `<div class="small-text muted">已删除 (${esc(c.api_key_id.slice(0, 8))})</div>`;
+    }
+    return `<span class="muted">-</span>`;
+  }
+
+  function formatApiKeyText(c) {
+    if (c.api_key_name) {
+      return c.api_key_hint ? `${c.api_key_name} (${c.api_key_hint})` : c.api_key_name;
+    }
+    if (c.api_key_id) return `已删除 (${c.api_key_id.slice(0, 8)})`;
+    return "-";
+  }
+
+  async function refreshConvKeyFilter() {
+    try {
+      const data = await api("/keys");
+      const select = $("conv-filter-key");
+      const current = select.value;
+      const options = [`<option value="">全部 API 密钥</option>`].concat(
+        (data.keys || []).map(
+          (k) =>
+            `<option value="${esc(k.id)}">${esc(k.name)} (${esc(k.key_hint)})${k.revoked_at ? " [已吊销]" : ""}</option>`,
+        ),
+      );
+      select.innerHTML = options.join("");
+      if (current) select.value = current;
+    } catch {
+      // ignore
+    }
+  }
+
   async function loadConversations() {
     try {
+      await refreshConvKeyFilter();
       const qs = new URLSearchParams({ limit: String(CONV_LIMIT), offset: String(convOffset) });
+      const keyId = $("conv-filter-key").value.trim();
       const model = $("conv-filter-model").value.trim();
       const upstream = $("conv-filter-upstream").value.trim();
+      if (keyId) qs.set("api_key_id", keyId);
       if (model) qs.set("model", model);
       if (upstream) qs.set("upstream", upstream);
 
@@ -505,11 +544,12 @@
       $("conv-list").innerHTML = !list.length
         ? `<p class="muted">暂无对话记录</p>`
         : `<table>
-          <thead><tr><th>时间</th><th>上游 / 账号</th><th>模型</th><th>状态</th><th>Token (入/出/缓存)</th><th>耗时</th><th>操作</th></tr></thead>
+          <thead><tr><th>时间</th><th>API 密钥</th><th>上游 / 账号</th><th>模型</th><th>状态</th><th>Token (入/出/缓存)</th><th>耗时</th><th>操作</th></tr></thead>
           <tbody>
             ${list
               .map((c) => `<tr>
                 <td class="small-text muted">${esc(c.created_at.slice(0, 19).replace("T", " "))}</td>
+                <td>${formatApiKeyCell(c)}</td>
                 <td><code>${esc(c.upstream)}</code>${c.account ? `<div class="small-text muted">${esc(c.account)}</div>` : ""}</td>
                 <td>${esc(c.model)}</td>
                 <td><span class="pill ${c.status < 400 ? "ok" : "err"}">${c.status}</span>${c.stream ? " SSE" : ""}</td>
@@ -535,6 +575,11 @@
       toast(err.message);
     }
   }
+
+  $("conv-filter-key").addEventListener("change", () => {
+    convOffset = 0;
+    loadConversations();
+  });
 
   $("conv-search-btn").addEventListener("click", () => {
     convOffset = 0;
@@ -642,7 +687,7 @@
         const [r, html] = await Promise.all([api(`/conversations/${id}`), fetchApertureHtml(id)]);
         const c = r.conversation;
         activeConvHtml = html;
-        $("modal-meta").textContent = `${c.created_at} · ${c.upstream} · ${c.model} · HTTP ${c.status} · ${c.duration_ms}ms${c.truncated ? " · [已截断]" : ""}`;
+        $("modal-meta").textContent = `${c.created_at} · Key: ${formatApiKeyText(c)} · ${c.upstream} · ${c.model} · HTTP ${c.status} · ${c.duration_ms}ms${c.truncated ? " · [已截断]" : ""}`;
         $("modal-req").textContent = JSON.stringify(c.request, null, 2);
         $("modal-res").textContent = JSON.stringify(c.response, null, 2);
         $("modal-aperture-frame").srcdoc = html;
