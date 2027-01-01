@@ -39,6 +39,7 @@ interface AccountDbRow {
   last_used_at_ms: number;
   credits_json: string | null;
   credits_at_ms: number;
+  credits_error: string;
   models_json: string;
   models_at_ms: number;
   catalog_error: string;
@@ -66,6 +67,7 @@ export interface PublicAccountInfo {
   catalogError: string;
   credits?: CreditSnapshot;
   creditsAtMs: number;
+  creditsError: string;
 }
 
 export interface ImportAccountInput {
@@ -118,6 +120,7 @@ export class AccountPoolDO extends DurableObject<Env> {
         last_used_at_ms    INTEGER NOT NULL DEFAULT 0,
         credits_json       TEXT,
         credits_at_ms      INTEGER NOT NULL DEFAULT 0,
+        credits_error      TEXT NOT NULL DEFAULT '',
         models_json        TEXT NOT NULL DEFAULT '[]',
         models_at_ms       INTEGER NOT NULL DEFAULT 0,
         catalog_error      TEXT NOT NULL DEFAULT '',
@@ -133,6 +136,11 @@ export class AccountPoolDO extends DurableObject<Env> {
 
       CREATE INDEX IF NOT EXISTS idx_sticky_updated ON sticky_sessions (updated_at_ms);
     `);
+    try {
+      this.sql.exec("ALTER TABLE accounts ADD COLUMN credits_error TEXT NOT NULL DEFAULT ''");
+    } catch {
+      // Column already exists on fresh or migrated DO SQLite
+    }
   }
 
   private getRow(id: string): AccountDbRow | null {
@@ -202,6 +210,7 @@ export class AccountPoolDO extends DurableObject<Env> {
       catalogError: row.catalog_error,
       ...(credits ? { credits } : {}),
       creditsAtMs: row.credits_at_ms,
+      creditsError: row.credits_error ?? "",
     };
   }
 
@@ -501,13 +510,14 @@ export class AccountPoolDO extends DurableObject<Env> {
   async refreshCredits(
     accountId?: string,
     force = false,
-  ): Promise<{ ok: number; failed: number }> {
+  ): Promise<{ ok: number; failed: number; errors: string[] }> {
     const targets = accountId
       ? [this.getRow(accountId)].filter((r): r is AccountDbRow => r !== null)
       : this.allRows().filter((r) => r.disabled === 0);
 
     let ok = 0;
     let failed = 0;
+    const errors: string[] = [];
     const now = Date.now();
     for (const row of targets) {
       if (!force && row.credits_json && now - row.credits_at_ms < CREDITS_TTL_MS) {
@@ -515,21 +525,32 @@ export class AccountPoolDO extends DurableObject<Env> {
         continue;
       }
       try {
-        const cred = await this.toCredential(row);
+        let cred = await this.toCredential(row);
+        if (isExpiringSoon(cred) && cred.refreshToken !== "") {
+          cred = await this.tryRefreshRow(row, cred);
+        }
         const snap = await fetchCredits(cred);
         this.sql.exec(
-          "UPDATE accounts SET credits_json = ?, credits_at_ms = ?, updated_at_ms = ? WHERE id = ?",
+          "UPDATE accounts SET credits_json = ?, credits_at_ms = ?, credits_error = '', updated_at_ms = ? WHERE id = ?",
           JSON.stringify(snap),
           Date.now(),
           Date.now(),
           row.id,
         );
         ok += 1;
-      } catch {
+      } catch (error: unknown) {
+        const msg = error instanceof Error ? error.message : String(error);
+        this.sql.exec(
+          "UPDATE accounts SET credits_error = ?, updated_at_ms = ? WHERE id = ?",
+          msg.slice(0, 500),
+          Date.now(),
+          row.id,
+        );
+        errors.push(`${row.id}: ${msg}`);
         failed += 1;
       }
     }
-    return { ok, failed };
+    return { ok, failed, errors };
   }
 
   async testAccount(accountId: string): Promise<AccountProbeResult> {

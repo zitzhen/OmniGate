@@ -197,8 +197,15 @@
               : a.cooling
                 ? `<span class="pill err">冷却 ${Math.ceil(a.cooldownRemainingMs / 1000)}s</span>`
                 : `<span class="pill ok">正常</span>`;
-            const credits = a.credits?.remaining !== undefined ? `余 ${a.credits.remaining}` : "-";
-            const err = a.lastError ? `<div class="small-text error-text">${esc(a.lastError.slice(0, 80))}</div>` : "";
+            const credits = a.credits?.unlimited
+              ? "不限量"
+              : a.credits?.remaining !== undefined
+                ? `余 ${a.credits.remaining}`
+                : "-";
+            const errLines = [a.lastError, a.creditsError ? `积分: ${a.creditsError}` : ""].filter(Boolean);
+            const err = errLines.length
+              ? `<div class="small-text error-text">${esc(errLines.join(" | ").slice(0, 140))}</div>`
+              : "";
             return `<tr>
               <td><div>${esc(a.nickname || a.id)}</div><div class="small-text muted">${esc(a.id)}</div>${err}</td>
               <td>${statusPill}</td>
@@ -254,7 +261,8 @@
       const region = refreshBtn.dataset.wbRefresh;
       try {
         const r = await api(`/workbuddy/${region}/refresh`, { method: "POST" });
-        toast(`刷新完成：${r.modelCount} 个模型，积分成功 ${r.credits.ok}`);
+        const errHint = r.credits?.errors?.length ? `（失败：${r.credits.errors[0]}）` : "";
+        toast(`刷新完成：${r.modelCount} 个模型，积分成功 ${r.credits.ok}${errHint}`);
         loadWorkBuddy();
       } catch (err) {
         toast(err.message);
