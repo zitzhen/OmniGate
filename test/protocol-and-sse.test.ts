@@ -112,4 +112,15 @@ describe("SSE tapper and non-streaming aggregator", () => {
     expect(choices[0]?.finish_reason).toBe("stop");
     expect((json["usage"] as Record<string, unknown>)["total_tokens"]).toBe(17);
   });
+
+  it("extracts cached tokens from prompt_cache_hit_tokens and input_tokens_details", async () => {
+    const deepseekSse = [
+      'data: {"id":"ds-1","model":"deepseek-v4.1-flash","choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":100,"completion_tokens":20,"prompt_cache_hit_tokens":80}}\n\n',
+      "data: [DONE]\n\n",
+    ];
+    const { json, summary } = await aggregateSseToChatCompletion(toStream(deepseekSse), "fallback");
+    expect(summary.usage.cachedTokens).toBe(80);
+    const usage = json["usage"] as { prompt_tokens_details?: { cached_tokens?: number } };
+    expect(usage.prompt_tokens_details?.cached_tokens).toBe(80);
+  });
 });

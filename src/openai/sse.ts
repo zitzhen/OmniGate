@@ -53,22 +53,42 @@ function createAccumulator(): MutableAccumulator {
   };
 }
 
+function positiveInt(value: unknown): number {
+  const n = Number(value);
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+}
+
 function extractUsageBlock(raw: unknown): Partial<SseUsage> | null {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return null;
   const u = raw as Record<string, unknown>;
-  const prompt = Number(u["prompt_tokens"] ?? u["input_tokens"] ?? 0);
-  const completion = Number(u["completion_tokens"] ?? u["output_tokens"] ?? 0);
-  let cached = Number(u["cached_tokens"] ?? u["cache_read_input_tokens"] ?? 0);
-  const promptDetails = u["prompt_tokens_details"];
-  if (typeof promptDetails === "object" && promptDetails !== null) {
-    const c = Number((promptDetails as Record<string, unknown>)["cached_tokens"] ?? 0);
-    if (Number.isFinite(c) && c > 0) cached = c;
+  const promptTokens = positiveInt(u["prompt_tokens"] ?? u["input_tokens"]);
+  const completionTokens = positiveInt(u["completion_tokens"] ?? u["output_tokens"]);
+
+  const promptDetails =
+    typeof u["prompt_tokens_details"] === "object" && u["prompt_tokens_details"] !== null
+      ? (u["prompt_tokens_details"] as Record<string, unknown>)
+      : {};
+  const inputDetails =
+    typeof u["input_tokens_details"] === "object" && u["input_tokens_details"] !== null
+      ? (u["input_tokens_details"] as Record<string, unknown>)
+      : {};
+
+  let cachedTokens = 0;
+  for (const candidate of [
+    promptDetails["cached_tokens"],
+    inputDetails["cached_tokens"],
+    u["prompt_cache_hit_tokens"],
+    u["cache_read_input_tokens"],
+    u["cached_tokens"],
+  ]) {
+    const val = positiveInt(candidate);
+    if (val > 0) {
+      cachedTokens = val;
+      break;
+    }
   }
-  return {
-    promptTokens: Number.isFinite(prompt) && prompt > 0 ? Math.floor(prompt) : 0,
-    completionTokens: Number.isFinite(completion) && completion > 0 ? Math.floor(completion) : 0,
-    cachedTokens: Number.isFinite(cached) && cached > 0 ? Math.floor(cached) : 0,
-  };
+
+  return { promptTokens, completionTokens, cachedTokens };
 }
 
 function ingestDataLine(acc: MutableAccumulator, data: string): void {
