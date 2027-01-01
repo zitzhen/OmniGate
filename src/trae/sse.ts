@@ -212,6 +212,17 @@ export async function probeAndTranslateTraeSse(
   let finished = false;
   let sentRole = false;
 
+  let stopRequested = false;
+  let enqueuedCount = 0;
+
+  const enqueue = (
+    controller: ReadableStreamDefaultController<Uint8Array>,
+    bytes: Uint8Array,
+  ) => {
+    enqueuedCount += 1;
+    controller.enqueue(bytes);
+  };
+
   const emitEvent = (
     ev: TraeSseEvent,
     controller: ReadableStreamDefaultController<Uint8Array>,
@@ -224,7 +235,8 @@ export async function probeAndTranslateTraeSse(
 
     if (ev.event === "error") {
       const msg = extractTraeErrorMessage(ev.data) || "Upstream SSE error";
-      controller.enqueue(
+      enqueue(
+        controller,
         encodeChunk({
           error: { message: `upstream error: ${msg}`, type: "upstream_error" },
         }),
@@ -248,7 +260,7 @@ export async function probeAndTranslateTraeSse(
           delta["role"] = "assistant";
           sentRole = true;
         }
-        controller.enqueue(encodeChunk(makeDeltaChunk(completionId, created, model, delta)));
+        enqueue(controller, encodeChunk(makeDeltaChunk(completionId, created, model, delta)));
       }
 
       if (response) {
@@ -259,7 +271,7 @@ export async function probeAndTranslateTraeSse(
             delta["role"] = "assistant";
             sentRole = true;
           }
-          controller.enqueue(encodeChunk(makeDeltaChunk(completionId, created, model, delta)));
+          enqueue(controller, encodeChunk(makeDeltaChunk(completionId, created, model, delta)));
         }
       }
       return false;
@@ -288,25 +300,28 @@ export async function probeAndTranslateTraeSse(
           delta["role"] = "assistant";
           sentRole = true;
         }
-        controller.enqueue(encodeChunk(makeDeltaChunk(completionId, created, model, delta)));
+        enqueue(controller, encodeChunk(makeDeltaChunk(completionId, created, model, delta)));
       }
       if (toolState.calls.length > 0) {
         for (let i = 0; i < toolState.calls.length; i++) {
-          controller.enqueue(
+          enqueue(
+            controller,
             encodeChunk(makeToolCallChunk(completionId, created, model, toolState.calls[i]!, i)),
           );
         }
-        controller.enqueue(
+        enqueue(
+          controller,
           encodeChunk(
             makeDeltaChunk(completionId, created, model, {}, "tool_calls", usage ?? undefined),
           ),
         );
-        controller.enqueue(textEncoder.encode("data: [DONE]\n\n"));
+        enqueue(controller, textEncoder.encode("data: [DONE]\n\n"));
         return;
       }
     }
 
-    controller.enqueue(
+    enqueue(
+      controller,
       encodeChunk(
         makeDeltaChunk(
           completionId,
@@ -318,10 +333,8 @@ export async function probeAndTranslateTraeSse(
         ),
       ),
     );
-    controller.enqueue(textEncoder.encode("data: [DONE]\n\n"));
+    enqueue(controller, textEncoder.encode("data: [DONE]\n\n"));
   };
-
-  let stopRequested = false;
 
   const stream = new ReadableStream<Uint8Array>({
     start(controller) {
@@ -346,8 +359,9 @@ export async function probeAndTranslateTraeSse(
     },
     async pull(controller) {
       if (finished) return;
+      const before = enqueuedCount;
       try {
-        while (true) {
+        while (enqueuedCount === before) {
           const { done, value } = await reader.read();
           if (done) {
             const tailEvents = parser.push(decoder.decode(), true);
@@ -369,7 +383,6 @@ export async function probeAndTranslateTraeSse(
               return;
             }
           }
-          if (events.length > 0) return;
         }
       } catch (error: unknown) {
         controller.error(error);
