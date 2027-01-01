@@ -31,6 +31,19 @@ mkdir -p data
 docker compose up -d --build
 ```
 
+也可以直接拉取发版工作流构建好的多架构镜像（`linux/amd64` / `linux/arm64`），或在 GitHub Releases 页面下载离线镜像包（`.tar.gz`）：
+
+```bash
+# GitHub Container Registry
+docker pull ghcr.io/zitzhen/omnigate:latest
+
+# Docker Hub（替换为你的 Docker Hub 仓库）
+docker pull <dockerhub-username>/omnigate:latest
+
+# 或使用 GitHub Release 中的离线镜像包
+docker load -i omnigate-v1.4.0-linux-amd64.tar.gz
+```
+
 启动后会自动在 `./data` 目录初始化并迁移 3 个 WAL 模式 SQLite 数据库：
 - `./data/omnigate.db`：API Key、通用上游、加密对话记录与设置
 - `./data/pool-cn.db`：WorkBuddy 国内版账号池与会话亲和
@@ -40,6 +53,16 @@ docker compose up -d --build
 
 > [!NOTE]
 > Docker 自部署版本基于本地 SQLite 与内存并发租约，适用于单容器单实例部署。
+
+### 自动发版（GitHub Actions）
+
+推送 `v*` 标签（如 `git tag v1.4.0 && git push origin v1.4.0`）或在 Actions 页面手动触发 `Release` 工作流，会自动完成校验、构建多架构镜像并推送至 **GHCR** 与 **Docker Hub**，同时生成包含离线镜像包（`amd64`/`arm64` `.tar.gz`）和 `SHA256SUMS.txt` 的 **GitHub 草稿发行版（Draft Release）**。
+
+在仓库 `Settings → Secrets and variables → Actions` 中配置：
+- `DOCKERHUB_USERNAME`（Secret，必填）：Docker Hub 用户名
+- `DOCKERHUB_TOKEN`（Secret，必填）：Docker Hub Access Token
+- `DOCKERHUB_REPO`（Variable，可选）：自定义 Docker Hub 仓库名（默认 `<DOCKERHUB_USERNAME>/omnigate`）
+- GHCR 使用内置 `GITHUB_TOKEN` 自动鉴权，无需额外配置。
 
 ## 快速部署（方式二：Cloudflare Workers）
 
