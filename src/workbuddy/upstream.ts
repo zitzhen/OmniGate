@@ -33,6 +33,7 @@ export interface UpstreamModel {
 export interface CreditSnapshot {
   remaining?: number;
   total?: number;
+  unlimited?: boolean;
   packages: { name: string; remain?: number; size?: number }[];
 }
 
@@ -218,15 +219,18 @@ export async function fetchCatalog(credential: WorkBuddyCredential): Promise<Ups
   return out;
 }
 
-function formatUtcTime(date: Date): string {
+function formatBillingTime(date: Date, offsetHours: number): string {
+  const shifted = new Date(date.getTime() + offsetHours * 3600 * 1000);
   const pad = (n: number, w = 2) => String(n).padStart(w, "0");
-  return `${pad(date.getUTCFullYear(), 4)}-${pad(date.getUTCMonth() + 1)}-${pad(date.getUTCDate())} ${pad(date.getUTCHours())}:${pad(date.getUTCMinutes())}:${pad(date.getUTCSeconds())}`;
+  return `${pad(shifted.getUTCFullYear(), 4)}-${pad(shifted.getUTCMonth() + 1)}-${pad(shifted.getUTCDate())} ${pad(shifted.getUTCHours())}:${pad(shifted.getUTCMinutes())}:${pad(shifted.getUTCSeconds())}`;
 }
 
-export async function fetchCredits(credential: WorkBuddyCredential): Promise<CreditSnapshot> {
-  const variant = variantForRegion(credential.region);
+async function fetchCreditsFromBase(
+  base: string,
+  credential: WorkBuddyCredential,
+): Promise<CreditSnapshot> {
   if (credential.region === "cn" && credential.enterpriseId !== "") {
-    const res = await fetch(`${variant.billingBase}/v2/billing/meter/get-enterprise-user-usage`, {
+    const res = await fetch(`${base}/v2/billing/meter/get-enterprise-user-usage`, {
       method: "POST",
       headers: billingHeaders(credential),
       body: "{}",
@@ -255,6 +259,7 @@ export async function fetchCredits(credential: WorkBuddyCredential): Promise<Cre
         ? undefined
         : Math.max(0, limit - used);
     return {
+      ...(unlimited ? { unlimited: true } : {}),
       ...(!unlimited && Number.isFinite(limit) ? { total: limit } : {}),
       ...(remaining !== undefined ? { remaining } : {}),
       packages: [
@@ -268,7 +273,8 @@ export async function fetchCredits(credential: WorkBuddyCredential): Promise<Cre
   }
 
   const now = new Date();
-  const res = await fetch(`${variant.billingBase}/v2/billing/meter/get-user-resource`, {
+  const offsetHours = credential.region === "cn" ? 8 : 0;
+  const res = await fetch(`${base}/v2/billing/meter/get-user-resource`, {
     method: "POST",
     headers: billingHeaders(credential),
     body: JSON.stringify({
@@ -276,8 +282,11 @@ export async function fetchCredits(credential: WorkBuddyCredential): Promise<Cre
       PageSize: 100,
       ProductCode: "p_tcaca",
       Status: [0, 3],
-      PackageEndTimeRangeBegin: formatUtcTime(now),
-      PackageEndTimeRangeEnd: formatUtcTime(new Date(now.getTime() + 365 * 101 * 24 * 3600 * 1000)),
+      PackageEndTimeRangeBegin: formatBillingTime(now, offsetHours),
+      PackageEndTimeRangeEnd: formatBillingTime(
+        new Date(now.getTime() + 365 * 101 * 24 * 3600 * 1000),
+        offsetHours,
+      ),
     }),
     signal: AbortSignal.timeout(JSON_TIMEOUT_MS),
   });
@@ -297,8 +306,10 @@ export async function fetchCredits(credential: WorkBuddyCredential): Promise<Cre
     : {}) as Record<string, unknown>;
   const rows = Array.isArray(inner["Accounts"]) ? inner["Accounts"] : [];
 
-  const num = (src: Record<string, unknown>, k: string) =>
-    typeof src[k] === "number" ? (src[k] as number) : 0;
+  const num = (src: Record<string, unknown>, k: string) => {
+    const v = Number(src[k]);
+    return Number.isFinite(v) ? v : 0;
+  };
 
   let remaining = 0;
   let total = 0;
@@ -321,6 +332,24 @@ export async function fetchCredits(credential: WorkBuddyCredential): Promise<Cre
     });
   }
   return { remaining, total, packages };
+}
+
+export async function fetchCredits(credential: WorkBuddyCredential): Promise<CreditSnapshot> {
+  const variant = variantForRegion(credential.region);
+  const bases =
+    variant.billingBase === variant.chatBase
+      ? [variant.billingBase]
+      : [variant.billingBase, variant.chatBase];
+
+  let lastError: unknown;
+  for (const base of bases) {
+    try {
+      return await fetchCreditsFromBase(base, credential);
+    } catch (error: unknown) {
+      lastError = error;
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error(String(lastError));
 }
 
 export async function refreshAccessToken(

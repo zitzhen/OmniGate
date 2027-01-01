@@ -309,4 +309,72 @@ describe("WorkBuddy multi-account failover, session affinity, and stream:false a
     };
     expect(listRes.accounts.find((a) => a.id === "s1:")?.cooling).toBe(false);
   });
+
+  it("falls back to copilot.tencent.com when www.codebuddy.cn billing fails for CN credits", async () => {
+    await adminFetch("/workbuddy/cn/accounts", {
+      method: "POST",
+      body: JSON.stringify({ accessToken: "tok-cn-credits", uid: "u-cn" }),
+    });
+
+    fetchMock
+      .get("https://copilot.tencent.com")
+      .intercept({ path: "/v3/config", method: "GET" })
+      .reply(
+        200,
+        JSON.stringify({
+          data: {
+            agents: [{ name: "cli", models: ["deepseek-v4.1-flash"] }],
+            models: [{ id: "deepseek-v4.1-flash", name: "DeepSeek", maxInputTokens: 64000 }],
+          },
+        }),
+      );
+
+    // Primary billingBase (www.codebuddy.cn) fails with 403/HTML
+    fetchMock
+      .get("https://www.codebuddy.cn")
+      .intercept({ path: "/v2/billing/meter/get-user-resource", method: "POST" })
+      .reply(403, "<html><title>Forbidden</title></html>");
+
+    // Fallback chatBase (copilot.tencent.com) returns CN credits
+    fetchMock
+      .get("https://copilot.tencent.com")
+      .intercept({ path: "/v2/billing/meter/get-user-resource", method: "POST" })
+      .reply(
+        200,
+        JSON.stringify({
+          code: 0,
+          data: {
+            Response: {
+              Data: {
+                Accounts: [
+                  {
+                    PackageName: "Free",
+                    CycleCapacitySize: "200",
+                    CycleCapacityRemain: "150",
+                    CycleCapacityUsed: "50",
+                  },
+                ],
+              },
+            },
+          },
+        }),
+      );
+
+    const refreshRes = await adminFetch("/workbuddy/cn/refresh", { method: "POST" });
+    expect(refreshRes.status).toBe(200);
+    const refreshed = (await refreshRes.json()) as {
+      modelCount: number;
+      credits: { ok: number; failed: number };
+    };
+    expect(refreshed.modelCount).toBe(1);
+    expect(refreshed.credits.ok).toBe(1);
+
+    const listRes = (await (await adminFetch("/workbuddy/cn/accounts")).json()) as {
+      accounts: { id: string; credits?: { remaining?: number; total?: number }; creditsError: string }[];
+    };
+    const acc = listRes.accounts.find((a) => a.id === "u-cn:");
+    expect(acc?.credits?.remaining).toBe(150);
+    expect(acc?.credits?.total).toBe(200);
+    expect(acc?.creditsError).toBe("");
+  });
 });

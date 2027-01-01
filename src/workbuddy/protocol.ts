@@ -260,8 +260,13 @@ export function clientUserAgent(region: WorkBuddyRegion, clientVersion?: string)
     : `WorkBuddy/${version} WorkBuddy/${version} CLI/2.63.2`;
 }
 
+function realUid(uid: string): string {
+  return uid === "" || uid.startsWith("manual-") ? "" : uid;
+}
+
 export function chatHeaders(credential: WorkBuddyCredential): Record<string, string> {
   const variant = variantForRegion(credential.region);
+  const uid = realUid(credential.uid);
   return {
     ...commonHeaders(credential.region),
     "X-Conversation-ID": crypto.randomUUID(),
@@ -269,7 +274,7 @@ export function chatHeaders(credential: WorkBuddyCredential): Record<string, str
     "X-Conversation-Message-ID": crypto.randomUUID(),
     "User-Agent": clientUserAgent(credential.region, variant.defaultClientVersion),
     "Content-Type": "application/json",
-    ...(credential.uid === "" ? { "X-No-User-Id": "1" } : { "X-User-Id": credential.uid }),
+    ...(uid === "" ? { "X-No-User-Id": "1" } : { "X-User-Id": uid }),
     ...(credential.enterpriseId === ""
       ? { "X-No-Enterprise-Id": "1" }
       : { "X-Enterprise-Id": credential.enterpriseId }),
@@ -284,12 +289,13 @@ export function chatHeaders(credential: WorkBuddyCredential): Record<string, str
 }
 
 export function billingHeaders(credential: WorkBuddyCredential): Record<string, string> {
+  const uid = realUid(credential.uid);
   const headers: Record<string, string> = {
     Authorization: `Bearer ${credential.accessToken}`,
     Accept: "application/json",
     "Content-Type": "application/json",
   };
-  if (credential.uid !== "") headers["X-User-Id"] = credential.uid;
+  if (uid !== "") headers["X-User-Id"] = uid;
   if (credential.enterpriseId !== "") {
     headers["X-Enterprise-Id"] = credential.enterpriseId;
     headers["X-Tenant-Id"] = credential.enterpriseId;
