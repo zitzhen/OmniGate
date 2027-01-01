@@ -63,6 +63,16 @@ function extractAssistantMessage(detail: ConversationDetail): Record<string, unk
   return null;
 }
 
+function formatKeyTitle(detail: ConversationDetail): string {
+  if (detail.api_key_name) {
+    return detail.api_key_hint
+      ? `${detail.api_key_name} (${detail.api_key_hint})`
+      : detail.api_key_name;
+  }
+  if (detail.api_key_id) return `deleted-key:${detail.api_key_id.slice(0, 8)}`;
+  return "";
+}
+
 export function buildApertureEnvelope(detail: ConversationDetail): Record<string, unknown> {
   const messages: Record<string, unknown>[] = [];
   const req = detail.request;
@@ -84,8 +94,11 @@ export function buildApertureEnvelope(detail: ConversationDetail): Record<string
     messages.push(assistantMsg);
   }
 
+  const keyLabel = formatKeyTitle(detail);
+  const titleParts = [detail.model, detail.upstream, keyLabel].filter(Boolean);
+
   return {
-    title: `${detail.model} · ${detail.upstream}`,
+    title: titleParts.join(" · "),
     model: detail.model,
     created: detail.created_at,
     messages,
@@ -105,7 +118,7 @@ export function renderConversationHtml(
   const doc = parseConversation(JSON.stringify(envelope), { adapterId: "openai" });
   return exportToHtml(doc, {
     theme: options.theme ?? "dark",
-    title: options.title ?? `${detail.model} · ${detail.upstream}`,
+    title: options.title ?? String(envelope["title"]),
     expandSystem: options.expandSystem ?? false,
     redact: options.redact ?? true,
   });

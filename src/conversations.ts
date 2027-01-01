@@ -90,6 +90,8 @@ export interface ConversationListQuery {
 export interface ConversationSummary {
   id: string;
   api_key_id: string | null;
+  api_key_name: string | null;
+  api_key_hint: string | null;
   session_id: string | null;
   upstream: string;
   account: string | null;
@@ -121,42 +123,52 @@ export async function listConversations(
   const binds: unknown[] = [];
 
   if (query.model) {
-    where.push("model LIKE ?");
+    where.push("c.model LIKE ?");
     binds.push(`%${query.model}%`);
   }
   if (query.upstream) {
-    where.push("upstream = ?");
+    where.push("c.upstream = ?");
     binds.push(query.upstream);
   }
   if (query.apiKeyId) {
-    where.push("api_key_id = ?");
+    where.push("c.api_key_id = ?");
     binds.push(query.apiKeyId);
   }
   if (query.sessionId) {
-    where.push("session_id = ?");
+    where.push("c.session_id = ?");
     binds.push(query.sessionId);
   }
 
   const clause = where.length > 0 ? `WHERE ${where.join(" AND ")}` : "";
 
   const countRow = await db
-    .prepare(`SELECT COUNT(*) AS count FROM conversations ${clause}`)
+    .prepare(`SELECT COUNT(*) AS count FROM conversations c ${clause}`)
     .bind(...binds)
     .first<{ count: number }>();
 
   const rows = await db
     .prepare(
-      `SELECT id, api_key_id, session_id, upstream, account, model, status, error, stream,
-              prompt_tokens, completion_tokens, cached_tokens, duration_ms, truncated, created_at
-       FROM conversations ${clause}
-       ORDER BY created_at DESC
+      `SELECT c.id, c.api_key_id, k.name AS api_key_name, k.key_hint AS api_key_hint,
+              c.session_id, c.upstream, c.account, c.model, c.status, c.error, c.stream,
+              c.prompt_tokens, c.completion_tokens, c.cached_tokens, c.duration_ms, c.truncated, c.created_at
+       FROM conversations c
+       LEFT JOIN api_keys k ON c.api_key_id = k.id
+       ${clause}
+       ORDER BY c.created_at DESC
        LIMIT ? OFFSET ?`,
     )
     .bind(...binds, limit, offset)
-    .all<Omit<ConversationRow, "request_enc" | "response_enc">>();
+    .all<
+      Omit<ConversationRow, "request_enc" | "response_enc"> & {
+        api_key_name: string | null;
+        api_key_hint: string | null;
+      }
+    >();
 
   const items: ConversationSummary[] = (rows.results ?? []).map((r) => ({
     ...r,
+    api_key_name: r.api_key_name ?? null,
+    api_key_hint: r.api_key_hint ?? null,
     stream: r.stream === 1,
     truncated: r.truncated === 1,
     cache_hit_rate: computeCacheHitRate(r.prompt_tokens, r.cached_tokens),
@@ -182,9 +194,14 @@ export async function getConversationDetail(
   env: Env,
   id: string,
 ): Promise<ConversationDetail | null> {
-  const row = await env.DB.prepare("SELECT * FROM conversations WHERE id = ?")
+  const row = await env.DB.prepare(
+    `SELECT c.*, k.name AS api_key_name, k.key_hint AS api_key_hint
+     FROM conversations c
+     LEFT JOIN api_keys k ON c.api_key_id = k.id
+     WHERE c.id = ?`,
+  )
     .bind(id)
-    .first<ConversationRow>();
+    .first<ConversationRow & { api_key_name: string | null; api_key_hint: string | null }>();
   if (!row) return null;
 
   const requestText = await decryptText(row.request_enc, env.SECRET);
@@ -193,6 +210,8 @@ export async function getConversationDetail(
   return {
     id: row.id,
     api_key_id: row.api_key_id,
+    api_key_name: row.api_key_name ?? null,
+    api_key_hint: row.api_key_hint ?? null,
     session_id: row.session_id,
     upstream: row.upstream,
     account: row.account,

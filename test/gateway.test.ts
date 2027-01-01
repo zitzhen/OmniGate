@@ -95,18 +95,34 @@ describe("Admin auth, API keys, and generic OpenAI proxy", () => {
     const detailRes = await adminFetch(`/conversations/${rawRow!.id}`);
     expect(detailRes.status).toBe(200);
     const detail = (await detailRes.json()) as {
-      conversation: { request: { messages: { content: string }[] }; prompt_tokens: number };
+      conversation: {
+        api_key_id: string | null;
+        api_key_name: string | null;
+        api_key_hint: string | null;
+        request: { messages: { content: string }[] };
+        prompt_tokens: number;
+      };
     };
     expect(detail.conversation.request.messages[0]?.content).toBe("Secret user prompt");
     expect(detail.conversation.prompt_tokens).toBe(10);
+    expect(detail.conversation.api_key_name).toBe("generic-client");
+    expect(detail.conversation.api_key_hint).toMatch(/^sk-og-/);
 
-    // Aperture HTML render endpoint returns self-contained HTML with rendered turns
+    // Filter conversations by api_key_id
+    const listFiltered = (await (
+      await adminFetch(`/conversations?api_key_id=${encodeURIComponent(detail.conversation.api_key_id!)}`)
+    ).json()) as { items: { api_key_name: string | null }[]; total: number };
+    expect(listFiltered.total).toBe(1);
+    expect(listFiltered.items[0]?.api_key_name).toBe("generic-client");
+
+    // Aperture HTML render endpoint returns self-contained HTML with rendered turns and API key attribution
     const renderRes = await adminFetch(`/conversations/${rawRow!.id}/render?theme=editorial&redact=true`);
     expect(renderRes.status).toBe(200);
     expect(renderRes.headers.get("content-type")).toContain("text/html");
     const html = await renderRes.text();
     expect(html.toLowerCase()).toContain("<!doctype html>");
     expect(html).toContain("Aperture");
+    expect(html).toContain("generic-client");
     expect(html).toContain("Secret user prompt");
     expect(html).toContain("Hi from mock!");
 
