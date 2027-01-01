@@ -1,7 +1,7 @@
 import type { Context } from "hono";
-import type { AppEnv, UpstreamRow } from "../types";
+import type { ApiKeyRow, AppEnv, UpstreamRow } from "../types";
 import { recordConversation } from "../conversations";
-import { markKeyUsed } from "../lib/keys";
+import { computeCreditCost, markKeyUsed, recordKeyUsage } from "../lib/keys";
 import { decryptUpstreamKey } from "./router";
 import { extractJsonUsage, tapSseStream } from "./sse";
 
@@ -57,11 +57,13 @@ export async function forwardGenericRequest(
     body: Record<string, unknown>;
     requestedModel: string;
     sessionId: string | null;
-    apiKeyId: string;
+    apiKey: ApiKeyRow;
     stream: boolean;
+    releaseLease?: () => Promise<void>;
   },
 ): Promise<Response> {
-  const { upstream, path, body, requestedModel, sessionId, apiKeyId, stream } = options;
+  const { upstream, path, body, requestedModel, sessionId, apiKey, stream, releaseLease } = options;
+  const apiKeyId = apiKey.id;
   const startedAt = Date.now();
   const url = buildUpstreamUrl(upstream.base_url, path);
 
@@ -89,6 +91,7 @@ export async function forwardGenericRequest(
       signal: c.req.raw.signal,
     });
   } catch (error: unknown) {
+    await releaseLease?.();
     const durationMs = Date.now() - startedAt;
     c.executionCtx.waitUntil(
       Promise.all([
@@ -129,8 +132,16 @@ export async function forwardGenericRequest(
 
     c.executionCtx.waitUntil(
       tapped.done
-        .then((summary) =>
-          Promise.all([
+        .then((summary) => {
+          const totalTokens = summary.usage.promptTokens + summary.usage.completionTokens;
+          const credits = computeCreditCost({
+            promptTokens: summary.usage.promptTokens,
+            completionTokens: summary.usage.completionTokens,
+            cachedTokens: summary.usage.cachedTokens,
+            modelMultiplier: 1,
+            basePerMillion: apiKey.credit_per_million_tokens,
+          });
+          return Promise.all([
             recordConversation(c.env, {
               apiKeyId,
               sessionId,
@@ -149,16 +160,22 @@ export async function forwardGenericRequest(
               cachedTokens: summary.usage.cachedTokens,
               durationMs: Date.now() - startedAt,
             }),
-            markKeyUsed(c.env.DB, apiKeyId),
-          ]),
-        )
-        .catch(() => undefined),
+            recordKeyUsage(c.env.DB, apiKeyId, { tokens: totalTokens, credits }),
+          ]);
+        })
+        .catch(() => undefined)
+        .finally(() => releaseLease?.()),
     );
 
     return new Response(tapped.stream, { status: response.status, headers: outHeaders });
   }
 
-  const text = await response.text();
+  let text: string;
+  try {
+    text = await response.text();
+  } finally {
+    await releaseLease?.();
+  }
   let parsed: unknown = text;
   try {
     parsed = JSON.parse(text);
@@ -167,6 +184,16 @@ export async function forwardGenericRequest(
   }
   const usage = response.ok ? extractJsonUsage(parsed) : null;
   const durationMs = Date.now() - startedAt;
+  const totalTokens = (usage?.promptTokens ?? 0) + (usage?.completionTokens ?? 0);
+  const credits = usage
+    ? computeCreditCost({
+        promptTokens: usage.promptTokens,
+        completionTokens: usage.completionTokens,
+        cachedTokens: usage.cachedTokens,
+        modelMultiplier: 1,
+        basePerMillion: apiKey.credit_per_million_tokens,
+      })
+    : 0;
 
   c.executionCtx.waitUntil(
     Promise.all([
@@ -185,7 +212,7 @@ export async function forwardGenericRequest(
         cachedTokens: usage?.cachedTokens ?? 0,
         durationMs,
       }),
-      markKeyUsed(c.env.DB, apiKeyId),
+      recordKeyUsage(c.env.DB, apiKeyId, { tokens: totalTokens, credits }),
     ]).catch(() => undefined),
   );
 

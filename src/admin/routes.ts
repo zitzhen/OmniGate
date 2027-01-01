@@ -11,7 +11,16 @@ import {
   pruneExpiredConversations,
 } from "../conversations";
 import { ApiError, constantTimeEquals, extractBearer, readJson } from "../lib/http";
-import { createApiKey, deleteApiKey, listApiKeys, revokeApiKey } from "../lib/keys";
+import { keyGuardStub } from "../lib/key-guard";
+import {
+  adjustApiKeyUsage,
+  createApiKey,
+  deleteApiKey,
+  effectiveDailyTokensUsed,
+  listApiKeys,
+  revokeApiKey,
+  updateApiKeyLimits,
+} from "../lib/keys";
 import { getRuntimeSettings, updateRuntimeSettings } from "../lib/settings";
 import { createUpstream, deleteUpstream, listUpstreams, updateUpstream } from "../openai/router";
 import { poolStub } from "../workbuddy/dispatch";
@@ -96,17 +105,42 @@ adminRoutes.get("/stats", async (c) => {
 // API Keys
 // ---------------------------------------------------------------------------
 
-adminRoutes.get("/keys", async (c) => {
-  const rows = await listApiKeys(c.env.DB);
-  const keys = rows.map((r) => ({
+function serializeKeyRow(r: Awaited<ReturnType<typeof listApiKeys>>[number], activeConcurrency = 0) {
+  return {
     id: r.id,
     name: r.name,
     key_hint: r.key_hint,
     upstream_alias: r.upstream_alias,
+    max_concurrency: r.max_concurrency,
+    active_concurrency: activeConcurrency,
+    token_limit: r.token_limit,
+    daily_token_limit: r.daily_token_limit,
+    tokens_used: r.tokens_used,
+    daily_tokens_used: effectiveDailyTokensUsed(r),
+    credit_limit: r.credit_limit,
+    credits_used: r.credits_used,
+    credit_per_million_tokens: r.credit_per_million_tokens,
     created_at: r.created_at,
     last_used_at: r.last_used_at,
     revoked_at: r.revoked_at,
-  }));
+  };
+}
+
+adminRoutes.get("/keys", async (c) => {
+  const rows = await listApiKeys(c.env.DB);
+  const keys = await Promise.all(
+    rows.map(async (r) => {
+      let active = 0;
+      if (r.max_concurrency !== null && !r.revoked_at) {
+        try {
+          active = (await keyGuardStub(c.env, r.id).status()).active;
+        } catch {
+          active = 0;
+        }
+      }
+      return serializeKeyRow(r, active);
+    }),
+  );
   return c.json({ ok: true, keys });
 });
 
@@ -115,21 +149,54 @@ adminRoutes.post("/keys", async (c) => {
   const created = await createApiKey(c.env.DB, {
     name: typeof body["name"] === "string" ? body["name"] : "",
     upstreamAlias: typeof body["upstream_alias"] === "string" ? body["upstream_alias"] : null,
+    maxConcurrency: body["max_concurrency"] as number | null | undefined,
+    tokenLimit: body["token_limit"] as number | null | undefined,
+    dailyTokenLimit: body["daily_token_limit"] as number | null | undefined,
+    creditLimit: body["credit_limit"] as number | null | undefined,
+    creditPerMillionTokens: body["credit_per_million_tokens"] as number | undefined,
   });
   return c.json(
     {
       ok: true,
-      key: {
-        id: created.row.id,
-        name: created.row.name,
-        key_hint: created.row.key_hint,
-        upstream_alias: created.row.upstream_alias,
-        created_at: created.row.created_at,
-      },
+      key: serializeKeyRow(created.row, 0),
       plaintext: created.plaintext,
     },
     201,
   );
+});
+
+adminRoutes.patch("/keys/:id", async (c) => {
+  const body = await readJson<Record<string, unknown>>(c);
+  const updated = await updateApiKeyLimits(c.env.DB, c.req.param("id"), {
+    ...("upstream_alias" in body
+      ? { upstreamAlias: typeof body["upstream_alias"] === "string" ? body["upstream_alias"] : null }
+      : {}),
+    ...("max_concurrency" in body
+      ? { maxConcurrency: body["max_concurrency"] as number | null }
+      : {}),
+    ...("token_limit" in body ? { tokenLimit: body["token_limit"] as number | null } : {}),
+    ...("daily_token_limit" in body
+      ? { dailyTokenLimit: body["daily_token_limit"] as number | null }
+      : {}),
+    ...("credit_limit" in body ? { creditLimit: body["credit_limit"] as number | null } : {}),
+    ...("credit_per_million_tokens" in body
+      ? { creditPerMillionTokens: body["credit_per_million_tokens"] as number }
+      : {}),
+  });
+  if (!updated) throw new ApiError(404, "API key not found");
+  return c.json({ ok: true, key: serializeKeyRow(updated, 0) });
+});
+
+adminRoutes.post("/keys/:id/usage", async (c) => {
+  const body = await readJson<Record<string, unknown>>(c);
+  const updated = await adjustApiKeyUsage(c.env.DB, c.req.param("id"), {
+    resetTokens: body["resetTokens"] === true,
+    resetDaily: body["resetDaily"] === true,
+    resetCredits: body["resetCredits"] === true,
+    addCredits: typeof body["addCredits"] === "number" ? body["addCredits"] : undefined,
+  });
+  if (!updated) throw new ApiError(404, "API key not found");
+  return c.json({ ok: true, key: serializeKeyRow(updated, 0) });
 });
 
 adminRoutes.post("/keys/:id/revoke", async (c) => {
