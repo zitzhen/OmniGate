@@ -16,13 +16,14 @@
 
 基于 **Node.js 24 LTS**（内置 `node:sqlite` 与原生 `HTTP_PROXY`/`HTTPS_PROXY` 支持），适合单容器自托管。
 
-### 1. 配置环境变量
+### 1. 配置环境变量与数据目录
 
 ```bash
 cp .env.example .env
+mkdir -p data
 ```
 
-编辑 `.env`，设置 `ADMIN_KEY` 与 `SECRET`（建议用 `openssl rand -hex 32` 生成）。如需经代理访问上游，取消注释并配置 `HTTP_PROXY` / `HTTPS_PROXY`。
+编辑 `.env`，设置 `ADMIN_KEY` 与 `SECRET`（建议用 `openssl rand -hex 32` 生成）。如需经代理访问上游，取消注释并配置 `HTTP_PROXY` / `HTTPS_PROXY`。若宿主机当前用户 UID 不是 `1000`，可执行 `chown -R 1000:1000 data` 以匹配容器内 `node` 用户权限。
 
 ### 2. 构建并启动
 
