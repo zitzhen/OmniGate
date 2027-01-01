@@ -14,5 +14,5 @@
     "verbatimModuleSyntax": true
   },
   "include": ["src/**/*.ts", "test/node-runtime.test.ts"],
-  "exclude": ["src/index.ts", "src/workbuddy/pool.ts", "src/lib/key-guard.ts"]
+  "exclude": ["src/index.ts", "src/workbuddy/pool.ts", "src/trae/pool.ts", "src/lib/key-guard.ts"]
 }

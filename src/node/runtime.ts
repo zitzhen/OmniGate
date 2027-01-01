@@ -6,7 +6,7 @@ import type { Env } from "../types";
 import { createStaticAssetsFetcher } from "./assets";
 import { LocalKeyGuardNamespace } from "./key-guard";
 import { applySqliteMigrations, openSqliteDatabase, SqliteD1Adapter } from "./sqlite-d1";
-import { LocalPoolNamespace } from "./sqlite-pool";
+import { LocalPoolNamespace, LocalTraePoolNamespace } from "./sqlite-pool";
 
 export interface NodeRuntimeOptions {
   dataDir: string;
@@ -45,11 +45,13 @@ export function createNodeRuntime(options: NodeRuntimeOptions): NodeRuntime {
   const mainDb: DatabaseSync = openSqliteDatabase(path.join(dataDir, "omnigate.db"));
   const appliedMigrations = applySqliteMigrations(mainDb, path.resolve(options.migrationsDir));
   const poolNamespace = new LocalPoolNamespace(dataDir, options.secret);
+  const traePoolNamespace = new LocalTraePoolNamespace(dataDir, options.secret);
   const keyGuardNamespace = new LocalKeyGuardNamespace();
 
   const env: Env = {
     DB: new SqliteD1Adapter(mainDb),
     POOL: poolNamespace,
+    TRAE_POOL: traePoolNamespace,
     KEY_GUARD: keyGuardNamespace,
     ...(options.publicDir ? { ASSETS: createStaticAssetsFetcher(options.publicDir) } : {}),
     ADMIN_KEY: options.adminKey,
@@ -125,6 +127,7 @@ export function createNodeRuntime(options: NodeRuntimeOptions): NodeRuntime {
     }
     await flushBackground(flushTimeoutMs);
     poolNamespace.close();
+    traePoolNamespace.close();
     mainDb.close();
   };
 

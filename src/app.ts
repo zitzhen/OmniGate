@@ -5,6 +5,7 @@ import { adminRoutes } from "./admin/routes";
 import { pruneExpiredConversations } from "./conversations";
 import { ApiError, errorBody } from "./lib/http";
 import { openaiRoutes } from "./openai/routes";
+import { traePoolStub } from "./trae/dispatch";
 import { poolStub } from "./workbuddy/dispatch";
 
 export const app = new Hono<AppEnv>();
@@ -63,6 +64,7 @@ export async function runScheduledTasks(env: Env): Promise<void> {
   await Promise.allSettled([
     poolStub(env, "cn").refreshDueTokens(),
     poolStub(env, "global").refreshDueTokens(),
+    traePoolStub(env, "cn").refreshDueTokens(),
     pruneExpiredConversations(env),
     env.DB.prepare("DELETE FROM workbuddy_logins WHERE expires_at <= ?")
       .bind(new Date().toISOString())

@@ -1,5 +1,12 @@
 import type { AcquireSlotResult } from "./lib/key-guard-core";
 import type {
+  AcquiredTraeAccount,
+  ImportTraeAccountInput,
+  PublicTraeAccountInfo,
+} from "./trae/pool-core";
+import type { TraeCatalogModel, TraeCredential } from "./trae/protocol";
+import type { TraeEdition } from "./trae/variants";
+import type {
   AcquiredAccount,
   ImportAccountInput,
   PublicAccountInfo,
@@ -7,6 +14,7 @@ import type {
 import type { AccountProbeResult, UpstreamModel } from "./workbuddy/upstream";
 
 export type WorkBuddyRegion = "cn" | "global";
+export type { TraeEdition };
 
 export type SqlValue = string | number | null | ArrayBuffer;
 
@@ -63,6 +71,25 @@ export interface PoolStub {
   checkinAll(): Promise<{ account: string; ok: boolean; message: string }[]>;
 }
 
+export interface TraePoolStub {
+  listAccounts(): Promise<PublicTraeAccountInfo[]>;
+  importAccount(input: ImportTraeAccountInput): Promise<PublicTraeAccountInfo>;
+  removeAccount(id: string): Promise<boolean>;
+  setDisabled(id: string, disabled: boolean): Promise<PublicTraeAccountInfo | null>;
+  availableCount(): Promise<number>;
+  acquire(sessionKey: string, excludeIds?: string[]): Promise<AcquiredTraeAccount | null>;
+  refreshAccount(accountId: string): Promise<TraeCredential | null>;
+  reportSuccess(accountId: string, sessionKey?: string): Promise<void>;
+  reportFailure(accountId: string, message: string, cooldown: boolean): Promise<void>;
+  getCatalog(forceRefresh?: boolean): Promise<TraeCatalogModel[]>;
+  refreshCredits(
+    accountId?: string,
+    force?: boolean,
+  ): Promise<{ ok: number; failed: number; errors: string[] }>;
+  testAccount(accountId: string): Promise<AccountProbeResult>;
+  refreshDueTokens(): Promise<{ refreshed: number; failed: number }>;
+}
+
 export interface KeyGuardStub {
   acquire(maxConcurrency: number, ttlMs?: number): Promise<AcquireSlotResult>;
   release(leaseId: string): Promise<{ active: number }>;
@@ -74,6 +101,11 @@ export type DurableId = object | string;
 export interface PoolNamespace {
   idFromName(name: string): DurableId;
   get(id: DurableId): PoolStub;
+}
+
+export interface TraePoolNamespace {
+  idFromName(name: string): DurableId;
+  get(id: DurableId): TraePoolStub;
 }
 
 export interface KeyGuardNamespace {
@@ -88,6 +120,7 @@ export interface AssetFetcher {
 export interface Env {
   DB: SqlDatabase;
   POOL: PoolNamespace;
+  TRAE_POOL: TraePoolNamespace;
   KEY_GUARD: KeyGuardNamespace;
   ASSETS?: AssetFetcher;
   ADMIN_KEY: string;
