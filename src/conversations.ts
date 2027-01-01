@@ -100,9 +100,15 @@ export interface ConversationSummary {
   prompt_tokens: number;
   completion_tokens: number;
   cached_tokens: number;
+  cache_hit_rate: number | null;
   duration_ms: number;
   truncated: boolean;
   created_at: string;
+}
+
+function computeCacheHitRate(promptTokens: number, cachedTokens: number): number | null {
+  if (promptTokens <= 0) return null;
+  return Math.min(1, Math.max(0, cachedTokens / promptTokens));
 }
 
 export async function listConversations(
@@ -153,6 +159,7 @@ export async function listConversations(
     ...r,
     stream: r.stream === 1,
     truncated: r.truncated === 1,
+    cache_hit_rate: computeCacheHitRate(r.prompt_tokens, r.cached_tokens),
   }));
 
   return { items, total: countRow?.count ?? 0 };
@@ -196,6 +203,7 @@ export async function getConversationDetail(
     prompt_tokens: row.prompt_tokens,
     completion_tokens: row.completion_tokens,
     cached_tokens: row.cached_tokens,
+    cache_hit_rate: computeCacheHitRate(row.prompt_tokens, row.cached_tokens),
     duration_ms: row.duration_ms,
     truncated: row.truncated === 1,
     created_at: row.created_at,
@@ -230,9 +238,31 @@ export async function pruneExpiredConversations(env: Env): Promise<number> {
 }
 
 export async function getConversationStats(db: D1Database): Promise<{
-  today: { requests: number; errors: number; prompt_tokens: number; completion_tokens: number; cached_tokens: number };
-  last7Days: { day: string; requests: number; errors: number; prompt_tokens: number; completion_tokens: number }[];
-  total: { requests: number; errors: number; prompt_tokens: number; completion_tokens: number };
+  today: {
+    requests: number;
+    errors: number;
+    prompt_tokens: number;
+    completion_tokens: number;
+    cached_tokens: number;
+    cache_hit_rate: number | null;
+  };
+  last7Days: {
+    day: string;
+    requests: number;
+    errors: number;
+    prompt_tokens: number;
+    completion_tokens: number;
+    cached_tokens: number;
+    cache_hit_rate: number | null;
+  }[];
+  total: {
+    requests: number;
+    errors: number;
+    prompt_tokens: number;
+    completion_tokens: number;
+    cached_tokens: number;
+    cache_hit_rate: number | null;
+  };
 }> {
   const todayPrefix = new Date().toISOString().slice(0, 10);
   const sevenDaysAgo = new Date(Date.now() - 6 * 24 * 3600 * 1000).toISOString().slice(0, 10);
@@ -254,39 +284,52 @@ export async function getConversationStats(db: D1Database): Promise<{
         `SELECT COUNT(*) AS requests,
                 SUM(CASE WHEN status >= 400 THEN 1 ELSE 0 END) AS errors,
                 COALESCE(SUM(prompt_tokens), 0) AS prompt_tokens,
-                COALESCE(SUM(completion_tokens), 0) AS completion_tokens
+                COALESCE(SUM(completion_tokens), 0) AS completion_tokens,
+                COALESCE(SUM(cached_tokens), 0) AS cached_tokens
          FROM conversations`,
       )
-      .first<{ requests: number; errors: number; prompt_tokens: number; completion_tokens: number }>(),
+      .first<{ requests: number; errors: number; prompt_tokens: number; completion_tokens: number; cached_tokens: number }>(),
     db
       .prepare(
         `SELECT substr(created_at, 1, 10) AS day,
                 COUNT(*) AS requests,
                 SUM(CASE WHEN status >= 400 THEN 1 ELSE 0 END) AS errors,
                 COALESCE(SUM(prompt_tokens), 0) AS prompt_tokens,
-                COALESCE(SUM(completion_tokens), 0) AS completion_tokens
+                COALESCE(SUM(completion_tokens), 0) AS completion_tokens,
+                COALESCE(SUM(cached_tokens), 0) AS cached_tokens
          FROM conversations
          WHERE substr(created_at, 1, 10) >= ?
          GROUP BY day ORDER BY day ASC`,
       )
       .bind(sevenDaysAgo)
-      .all<{ day: string; requests: number; errors: number; prompt_tokens: number; completion_tokens: number }>(),
+      .all<{ day: string; requests: number; errors: number; prompt_tokens: number; completion_tokens: number; cached_tokens: number }>(),
   ]);
+
+  const todayPrompt = todayRow?.prompt_tokens ?? 0;
+  const todayCached = todayRow?.cached_tokens ?? 0;
+  const totalPrompt = totalRow?.prompt_tokens ?? 0;
+  const totalCached = totalRow?.cached_tokens ?? 0;
 
   return {
     today: {
       requests: todayRow?.requests ?? 0,
       errors: todayRow?.errors ?? 0,
-      prompt_tokens: todayRow?.prompt_tokens ?? 0,
+      prompt_tokens: todayPrompt,
       completion_tokens: todayRow?.completion_tokens ?? 0,
-      cached_tokens: todayRow?.cached_tokens ?? 0,
+      cached_tokens: todayCached,
+      cache_hit_rate: computeCacheHitRate(todayPrompt, todayCached),
     },
-    last7Days: dailyRows.results ?? [],
+    last7Days: (dailyRows.results ?? []).map((d) => ({
+      ...d,
+      cache_hit_rate: computeCacheHitRate(d.prompt_tokens, d.cached_tokens),
+    })),
     total: {
       requests: totalRow?.requests ?? 0,
       errors: totalRow?.errors ?? 0,
-      prompt_tokens: totalRow?.prompt_tokens ?? 0,
+      prompt_tokens: totalPrompt,
       completion_tokens: totalRow?.completion_tokens ?? 0,
+      cached_tokens: totalCached,
+      cache_hit_rate: computeCacheHitRate(totalPrompt, totalCached),
     },
   };
 }

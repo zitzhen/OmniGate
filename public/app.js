@@ -95,6 +95,11 @@
   // -------------------------------------------------------------------------
   // Overview & Settings
   // -------------------------------------------------------------------------
+  function fmtPct(rate) {
+    if (typeof rate !== "number" || !Number.isFinite(rate)) return "-";
+    return `${(rate * 100).toFixed(1)}%`;
+  }
+
   async function loadOverview() {
     try {
       const data = await api("/stats");
@@ -103,7 +108,8 @@
       $("stats-cards").innerHTML = [
         ["今日请求 / 错误", `${s.today.requests} / ${s.today.errors}`],
         ["今日 Token（入/出）", `${s.today.prompt_tokens} / ${s.today.completion_tokens}`],
-        ["累计请求", s.total.requests],
+        ["今日缓存命中率", `${fmtPct(s.today.cache_hit_rate)} (${s.today.cached_tokens})`],
+        ["累计请求 / 命中率", `${s.total.requests} · ${fmtPct(s.total.cache_hit_rate)}`],
         ["WorkBuddy 国内可用", `${c.cnActive} / ${c.cnAccounts}`],
         ["WorkBuddy 国际可用", `${c.aiActive} / ${c.aiAccounts}`],
         ["活跃密钥 / 通用上游", `${c.apiKeys} / ${c.upstreams}`],
@@ -474,7 +480,7 @@
                 <td><code>${esc(c.upstream)}</code>${c.account ? `<div class="small-text muted">${esc(c.account)}</div>` : ""}</td>
                 <td>${esc(c.model)}</td>
                 <td><span class="pill ${c.status < 400 ? "ok" : "err"}">${c.status}</span>${c.stream ? " SSE" : ""}</td>
-                <td>${c.prompt_tokens} / ${c.completion_tokens} / ${c.cached_tokens}</td>
+                <td>${c.prompt_tokens} / ${c.completion_tokens} / ${c.cached_tokens} (${fmtPct(c.cache_hit_rate)})</td>
                 <td>${c.duration_ms}ms</td>
                 <td class="actions">
                   <button class="btn small" data-conv-view="${esc(c.id)}">查看</button>
