@@ -100,22 +100,35 @@
     return `${(rate * 100).toFixed(1)}%`;
   }
 
+  function fmtNum(n) {
+    const num = Number(n ?? 0);
+    return Number.isFinite(num) ? num.toLocaleString("en-US") : "0";
+  }
+
   async function loadOverview() {
     try {
       const data = await api("/stats");
       const s = data.stats;
       const c = data.counts;
-      $("stats-cards").innerHTML = [
+      const totalCard = `<div class="stat-card stat-card-wide">
+        <div class="stat-label">累计 Token 消耗</div>
+        <div class="stat-val">${esc(fmtNum(s.total.total_tokens))}</div>
+        <div class="stat-sub">命中率 ${esc(fmtPct(s.total.cache_hit_rate))} / 非命中率 ${esc(fmtPct(s.total.cache_miss_rate))}</div>
+        <div class="stat-sub">未命中 Token：${esc(fmtNum(s.total.uncached_tokens))}（入 ${esc(fmtNum(s.total.prompt_tokens))} / 出 ${esc(fmtNum(s.total.completion_tokens))}）</div>
+      </div>`;
+
+      const otherCards = [
         ["今日请求 / 错误", `${s.today.requests} / ${s.today.errors}`],
-        ["今日 Token（入/出）", `${s.today.prompt_tokens} / ${s.today.completion_tokens}`],
-        ["今日缓存命中率", `${fmtPct(s.today.cache_hit_rate)} (${s.today.cached_tokens})`],
-        ["累计请求 / 命中率", `${s.total.requests} · ${fmtPct(s.total.cache_hit_rate)}`],
+        ["今日 Token 消耗", `${fmtNum(s.today.total_tokens)}`, `命中 ${fmtPct(s.today.cache_hit_rate)} / 未命中 ${fmtNum(s.today.uncached_tokens)}`],
+        ["累计请求 / 错误", `${s.total.requests} / ${s.total.errors}`],
         ["WorkBuddy 国内可用", `${c.cnActive} / ${c.cnAccounts}`],
         ["WorkBuddy 国际可用", `${c.aiActive} / ${c.aiAccounts}`],
         ["活跃密钥 / 通用上游", `${c.apiKeys} / ${c.upstreams}`],
       ]
-        .map(([k, v]) => `<div class="stat-card"><div class="stat-label">${esc(k)}</div><div class="stat-val">${esc(v)}</div></div>`)
+        .map(([k, v, sub]) => `<div class="stat-card"><div class="stat-label">${esc(k)}</div><div class="stat-val">${esc(v)}</div>${sub ? `<div class="stat-sub">${esc(sub)}</div>` : ""}</div>`)
         .join("");
+
+      $("stats-cards").innerHTML = totalCard + otherCards;
 
       $("set-log-conv").checked = !!data.settings.logConversations;
       $("set-ret-enabled").checked = !!data.settings.logRetentionEnabled;
