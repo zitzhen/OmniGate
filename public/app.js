@@ -80,17 +80,21 @@
   $("logout-btn").addEventListener("click", logout);
 
   // Tab navigation
-  $("nav-tabs").addEventListener("click", (e) => {
-    const btn = e.target.closest("button[data-tab]");
-    if (!btn) return;
-    const tab = btn.dataset.tab;
-    document.querySelectorAll("#nav-tabs .tab").forEach((b) => b.classList.toggle("active", b === btn));
+  function switchTab(tab, { reload = true } = {}) {
+    document.querySelectorAll("#nav-tabs .tab").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
     document.querySelectorAll(".tab-panel").forEach((p) => p.classList.toggle("hidden", p.id !== `tab-${tab}`));
+    if (!reload) return;
     if (tab === "overview") loadOverview();
     if (tab === "workbuddy") loadWorkBuddy();
     if (tab === "keys") loadKeys();
     if (tab === "upstreams") loadUpstreams();
     if (tab === "conversations") loadConversations();
+  }
+
+  $("nav-tabs").addEventListener("click", (e) => {
+    const btn = e.target.closest("button[data-tab]");
+    if (!btn) return;
+    switchTab(btn.dataset.tab);
   });
 
   // -------------------------------------------------------------------------
@@ -126,15 +130,16 @@
         <div class="stat-sub">未命中 Token：${esc(fmtNum(s.total.uncached_tokens))}（入 ${esc(fmtNum(s.total.prompt_tokens))} / 出 ${esc(fmtNum(s.total.completion_tokens))}）</div>
       </div>`;
 
+      const errorJumpLink = `<button type="button" class="link-btn" data-jump-errors="1">查看错误记录 →</button>`;
       const otherCards = [
-        ["今日请求 / 错误", `${s.today.requests} / ${s.today.errors}`],
-        ["今日 Token 消耗", `${fmtNum(s.today.total_tokens)}`, `命中 ${fmtPct(s.today.cache_hit_rate)} / 未命中 ${fmtNum(s.today.uncached_tokens)}`],
-        ["累计请求 / 错误", `${s.total.requests} / ${s.total.errors}`],
-        ["WorkBuddy 国内可用", `${c.cnActive} / ${c.cnAccounts}`],
-        ["WorkBuddy 国际可用", `${c.aiActive} / ${c.aiAccounts}`],
-        ["活跃密钥 / 通用上游", `${c.apiKeys} / ${c.upstreams}`],
+        ["今日请求 / 错误", `${s.today.requests} / ${s.today.errors}`, s.today.errors > 0 ? errorJumpLink : ""],
+        ["今日 Token 消耗", `${fmtNum(s.today.total_tokens)}`, esc(`命中 ${fmtPct(s.today.cache_hit_rate)} / 未命中 ${fmtNum(s.today.uncached_tokens)}`)],
+        ["累计请求 / 错误", `${s.total.requests} / ${s.total.errors}`, s.total.errors > 0 ? errorJumpLink : ""],
+        ["WorkBuddy 国内可用", `${c.cnActive} / ${c.cnAccounts}`, ""],
+        ["WorkBuddy 国际可用", `${c.aiActive} / ${c.aiAccounts}`, ""],
+        ["活跃密钥 / 通用上游", `${c.apiKeys} / ${c.upstreams}`, ""],
       ]
-        .map(([k, v, sub]) => `<div class="stat-card"><div class="stat-label">${esc(k)}</div><div class="stat-val">${esc(v)}</div>${sub ? `<div class="stat-sub">${esc(sub)}</div>` : ""}</div>`)
+        .map(([k, v, subHtml]) => `<div class="stat-card"><div class="stat-label">${esc(k)}</div><div class="stat-val">${esc(v)}</div>${subHtml ? `<div class="stat-sub">${subHtml}</div>` : ""}</div>`)
         .join("");
 
       $("stats-cards").innerHTML = totalCard + otherCards;
@@ -147,6 +152,19 @@
       toast(err.message);
     }
   }
+
+  $("stats-cards").addEventListener("click", (e) => {
+    const jump = e.target.closest("[data-jump-errors]");
+    if (!jump) return;
+    $("conv-filter-status").value = "error";
+    $("conv-filter-key").value = "";
+    $("conv-filter-model").value = "";
+    $("conv-filter-upstream").value = "";
+    $("conv-filter-error").value = "";
+    syncQuickStatusButtons("error");
+    convOffset = 0;
+    switchTab("conversations");
+  });
 
   $("settings-form").addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -640,46 +658,69 @@
     }
   }
 
+  function syncQuickStatusButtons(value) {
+    document.querySelectorAll("#conv-quick-status [data-conv-status]").forEach((btn) => {
+      const active = btn.dataset.convStatus === value;
+      btn.classList.toggle("active", active);
+      btn.classList.toggle("err-active", active && (value === "error" || value === "4xx" || value === "5xx" || value === "429" || value === "502"));
+    });
+  }
+
   async function loadConversations() {
     try {
       await refreshConvKeyFilter();
       const qs = new URLSearchParams({ limit: String(CONV_LIMIT), offset: String(convOffset) });
+      const status = $("conv-filter-status").value.trim();
       const keyId = $("conv-filter-key").value.trim();
       const model = $("conv-filter-model").value.trim();
       const upstream = $("conv-filter-upstream").value.trim();
+      const errorQuery = $("conv-filter-error").value.trim();
+      if (status) qs.set("status", status);
       if (keyId) qs.set("api_key_id", keyId);
       if (model) qs.set("model", model);
       if (upstream) qs.set("upstream", upstream);
+      if (errorQuery) qs.set("error", errorQuery);
 
+      const hasFilters = Boolean(status || keyId || model || upstream || errorQuery);
       const data = await api(`/conversations?${qs}`);
       const list = data.items || [];
       $("conv-list").innerHTML = !list.length
-        ? `<p class="muted">暂无对话记录</p>`
+        ? `<p class="muted">${hasFilters ? "没有符合筛选条件的对话记录" : "暂无对话记录"}</p>`
         : `<table>
-          <thead><tr><th>时间</th><th>API 密钥</th><th>上游 / 账号</th><th>模型</th><th>状态</th><th>Token (入/出/缓存)</th><th>耗时</th><th>操作</th></tr></thead>
+          <thead><tr><th>时间</th><th>API 密钥</th><th>上游 / 账号</th><th>模型</th><th>状态 / 错误</th><th>Token (入/出/缓存)</th><th>耗时</th><th>操作</th></tr></thead>
           <tbody>
             ${list
-              .map((c) => `<tr>
+              .map((c) => {
+                const isError = c.status >= 400 || Boolean(c.error);
+                const errSnippet = c.error
+                  ? `<div class="small-text error-snippet" title="${esc(c.error)}">${esc(c.error)}</div>`
+                  : "";
+                return `<tr class="${isError ? "conv-row-err" : ""}">
                 <td class="small-text muted">${esc(c.created_at.slice(0, 19).replace("T", " "))}</td>
                 <td>${formatApiKeyCell(c)}</td>
                 <td><code>${esc(c.upstream)}</code>${c.account ? `<div class="small-text muted">${esc(c.account)}</div>` : ""}</td>
                 <td>${esc(c.model)}</td>
-                <td><span class="pill ${c.status < 400 ? "ok" : "err"}">${c.status}</span>${c.stream ? " SSE" : ""}</td>
+                <td><div><span class="pill ${isError ? "err" : "ok"}">${c.status}</span>${c.stream ? " SSE" : ""}</div>${errSnippet}</td>
                 <td title="入 ${c.prompt_tokens} / 出 ${c.completion_tokens} / 缓存 ${c.cached_tokens}">${esc(fmtNum(c.prompt_tokens))} / ${esc(fmtNum(c.completion_tokens))} / ${esc(fmtNum(c.cached_tokens))} (${fmtPct(c.cache_hit_rate)})</td>
                 <td>${c.duration_ms}ms</td>
                 <td class="actions">
                   <button class="btn small" data-conv-view="${esc(c.id)}">查看</button>
                   <button class="btn small danger" data-conv-del="${esc(c.id)}">删除</button>
                 </td>
-              </tr>`)
+              </tr>`;
+              })
               .join("")}
           </tbody>
         </table>`;
 
       const page = Math.floor(convOffset / CONV_LIMIT) + 1;
       const totalPages = Math.max(1, Math.ceil((data.total || 0) / CONV_LIMIT));
+      const errSummary =
+        !status && typeof data.error_count === "number" && data.error_count > 0
+          ? `（含 ${data.error_count} 条错误）`
+          : "";
       $("conv-pager").innerHTML = `
-        <span class="muted small-text">共 ${data.total} 条 · 第 ${page}/${totalPages} 页</span>
+        <span class="muted small-text">共 ${data.total} 条${errSummary} · 第 ${page}/${totalPages} 页</span>
         <button class="btn small" id="conv-prev" ${convOffset <= 0 ? "disabled" : ""}>上一页</button>
         <button class="btn small" id="conv-next" ${convOffset + CONV_LIMIT >= data.total ? "disabled" : ""}>下一页</button>
       `;
@@ -688,12 +729,40 @@
     }
   }
 
+  $("conv-quick-status").addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-conv-status]");
+    if (!btn) return;
+    const val = btn.dataset.convStatus || "";
+    $("conv-filter-status").value = val;
+    syncQuickStatusButtons(val);
+    convOffset = 0;
+    loadConversations();
+  });
+
+  $("conv-filter-status").addEventListener("change", () => {
+    syncQuickStatusButtons($("conv-filter-status").value);
+    convOffset = 0;
+    loadConversations();
+  });
+
   $("conv-filter-key").addEventListener("change", () => {
     convOffset = 0;
     loadConversations();
   });
 
-  $("conv-search-btn").addEventListener("click", () => {
+  $("conv-filter-form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    convOffset = 0;
+    loadConversations();
+  });
+
+  $("conv-reset-btn").addEventListener("click", () => {
+    $("conv-filter-status").value = "";
+    $("conv-filter-key").value = "";
+    $("conv-filter-model").value = "";
+    $("conv-filter-upstream").value = "";
+    $("conv-filter-error").value = "";
+    syncQuickStatusButtons("");
     convOffset = 0;
     loadConversations();
   });
@@ -800,6 +869,14 @@
         const c = r.conversation;
         activeConvHtml = html;
         $("modal-meta").textContent = `${c.created_at} · Key: ${formatApiKeyText(c)} · ${c.upstream} · ${c.model} · HTTP ${c.status} · ${c.duration_ms}ms${c.truncated ? " · [已截断]" : ""}`;
+        const errBanner = $("modal-error-banner");
+        if (c.error) {
+          errBanner.textContent = `错误信息 (HTTP ${c.status})：${c.error}`;
+          errBanner.classList.remove("hidden");
+        } else {
+          errBanner.textContent = "";
+          errBanner.classList.add("hidden");
+        }
         $("modal-req").textContent = JSON.stringify(c.request, null, 2);
         $("modal-res").textContent = JSON.stringify(c.response, null, 2);
         $("modal-aperture-frame").srcdoc = html;
@@ -823,19 +900,18 @@
     }
   });
 
-  $("modal-close").addEventListener("click", () => {
+  function closeModal() {
     $("modal-backdrop").classList.add("hidden");
     $("modal-aperture-frame").srcdoc = "";
+    $("modal-error-banner").textContent = "";
+    $("modal-error-banner").classList.add("hidden");
     activeConvId = null;
     activeConvHtml = "";
-  });
+  }
+
+  $("modal-close").addEventListener("click", closeModal);
   $("modal-backdrop").addEventListener("click", (e) => {
-    if (e.target === $("modal-backdrop")) {
-      $("modal-backdrop").classList.add("hidden");
-      $("modal-aperture-frame").srcdoc = "";
-      activeConvId = null;
-      activeConvHtml = "";
-    }
+    if (e.target === $("modal-backdrop")) closeModal();
   });
 
   // Boot
