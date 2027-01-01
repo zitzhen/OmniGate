@@ -151,6 +151,86 @@ describe("Admin auth, API keys, and generic OpenAI proxy", () => {
     expect(patch.settings.logRetentionDays).toBe(60);
     expect(patch.settings.compactTokenUnits).toBe(false);
   });
+
+  it("filters conversations by error status, status class, exact code, and error message keyword", async () => {
+    const keyA = await mintKey("err-filter-a");
+    const keyB = await mintKey("err-filter-b");
+    const keysRes = (await (await adminFetch("/keys")).json()) as {
+      keys: { id: string; name: string }[];
+    };
+    const keyAId = keysRes.keys.find((k) => k.name === "err-filter-a")!.id;
+    const keyBId = keysRes.keys.find((k) => k.name === "err-filter-b")!.id;
+    expect(keyA).toMatch(/^sk-og-/);
+    expect(keyB).toMatch(/^sk-og-/);
+
+    const rows = [
+      { id: "c-ok", apiKeyId: keyAId, upstream: "demo", model: "gpt-4o", status: 200, error: null, createdAt: "2027-01-01T00:00:01.000Z" },
+      { id: "c-429", apiKeyId: keyAId, upstream: "demo", model: "gpt-4o", status: 429, error: "rate_limit_exceeded: slow down", createdAt: "2027-01-01T00:00:02.000Z" },
+      { id: "c-502", apiKeyId: keyBId, upstream: "wb-cn", model: "deepseek-v4", status: 502, error: "Upstream fetch error: timeout", createdAt: "2027-01-01T00:00:03.000Z" },
+      { id: "c-402", apiKeyId: keyBId, upstream: "wb-cn", model: "deepseek-v4", status: 402, error: "积分不足", createdAt: "2027-01-01T00:00:04.000Z" },
+      { id: "c-200-err", apiKeyId: keyAId, upstream: "demo", model: "gpt-4o", status: 200, error: "partial stream_error", createdAt: "2027-01-01T00:00:05.000Z" },
+    ];
+    for (const r of rows) {
+      await env.DB.prepare(
+        `INSERT INTO conversations (
+          id, api_key_id, upstream, model, request_enc, status, error, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+        .bind(r.id, r.apiKeyId, r.upstream, r.model, "v1:stub.stub", r.status, r.error, r.createdAt)
+        .run();
+    }
+
+    type ConvListResp = { items: { id: string; status: number; error: string | null }[]; total: number; error_count: number };
+
+    // All records report total=5 and error_count=4
+    const all = (await (await adminFetch("/conversations")).json()) as ConvListResp;
+    expect(all.total).toBe(5);
+    expect(all.error_count).toBe(4);
+
+    // status=error and errors_only=true return status>=400 OR non-empty error
+    const errOnly = (await (await adminFetch("/conversations?status=error")).json()) as ConvListResp;
+    expect(errOnly.items.map((x) => x.id)).toEqual(["c-200-err", "c-402", "c-502", "c-429"]);
+    expect(errOnly.total).toBe(4);
+    expect(errOnly.error_count).toBe(4);
+
+    const errFlag = (await (await adminFetch("/conversations?errors_only=true")).json()) as ConvListResp;
+    expect(errFlag.total).toBe(4);
+
+    // status=ok excludes status>=400 and rows with error messages
+    const okOnly = (await (await adminFetch("/conversations?status=ok")).json()) as ConvListResp;
+    expect(okOnly.items.map((x) => x.id)).toEqual(["c-ok"]);
+    expect(okOnly.error_count).toBe(0);
+
+    // 4xx / 5xx / exact code filters
+    const fourXx = (await (await adminFetch("/conversations?status=4xx")).json()) as ConvListResp;
+    expect(fourXx.items.map((x) => x.id)).toEqual(["c-402", "c-429"]);
+
+    const fiveXx = (await (await adminFetch("/conversations?status=5xx")).json()) as ConvListResp;
+    expect(fiveXx.items.map((x) => x.id)).toEqual(["c-502"]);
+
+    const code429 = (await (await adminFetch("/conversations?status=429")).json()) as ConvListResp;
+    expect(code429.items.map((x) => x.id)).toEqual(["c-429"]);
+
+    // Error text substring filter (including literal underscore escaping) and composition with upstream/api_key_id
+    const byErrorText = (await (
+      await adminFetch("/conversations?error=rate_limit")
+    ).json()) as ConvListResp;
+    expect(byErrorText.items.map((x) => x.id)).toEqual(["c-429"]);
+
+    const byWrongUnderscore = (await (
+      await adminFetch("/conversations?error=rateXlimit")
+    ).json()) as ConvListResp;
+    expect(byWrongUnderscore.total).toBe(0);
+
+    const combined = (await (
+      await adminFetch(`/conversations?status=error&upstream=wb-cn&api_key_id=${encodeURIComponent(keyBId)}&error=${encodeURIComponent("积分")}`)
+    ).json()) as ConvListResp;
+    expect(combined.items.map((x) => x.id)).toEqual(["c-402"]);
+
+    // Invalid status filter returns 400
+    const badStatus = await adminFetch("/conversations?status=bogus");
+    expect(badStatus.status).toBe(400);
+  });
 });
 
 describe("WorkBuddy multi-account failover, session affinity, and stream:false aggregation", () => {

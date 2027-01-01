@@ -322,4 +322,45 @@ describe("Node 24 SQLite runtime adapter", () => {
     const remainingLogins = await runtime.env.DB.prepare("SELECT state FROM workbuddy_logins").all<{ state: string }>();
     expect(remainingLogins.results).toEqual([]);
   });
+
+  it("filters conversations by error status and error message keyword on Node SQLite", async () => {
+    const entries = [
+      { id: "n-ok", upstream: "demo", model: "gpt-4o", status: 200, error: null, createdAt: "2027-01-01T00:00:01.000Z" },
+      { id: "n-429", upstream: "demo", model: "gpt-4o", status: 429, error: "rate_limit_exceeded", createdAt: "2027-01-01T00:00:02.000Z" },
+      { id: "n-502", upstream: "wb-cn", model: "deepseek-v4", status: 502, error: "Upstream fetch error: ECONNRESET", createdAt: "2027-01-01T00:00:03.000Z" },
+    ];
+    for (const e of entries) {
+      await runtime.env.DB.prepare(
+        `INSERT INTO conversations (
+          id, upstream, model, request_enc, status, error, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      )
+        .bind(e.id, e.upstream, e.model, "v1:a.b", e.status, e.error, e.createdAt)
+        .run();
+    }
+
+    const errOnly = (await (await adminRequest("/conversations?status=error")).json()) as {
+      items: { id: string }[];
+      total: number;
+      error_count: number;
+    };
+    expect(errOnly.items.map((x) => x.id)).toEqual(["n-502", "n-429"]);
+    expect(errOnly.total).toBe(2);
+    expect(errOnly.error_count).toBe(2);
+
+    const fiveXx = (await (await adminRequest("/conversations?status=5xx&error=ECONNRESET")).json()) as {
+      items: { id: string }[];
+      total: number;
+    };
+    expect(fiveXx.items.map((x) => x.id)).toEqual(["n-502"]);
+
+    const okOnly = (await (await adminRequest("/conversations?status=ok")).json()) as {
+      items: { id: string }[];
+      total: number;
+    };
+    expect(okOnly.items.map((x) => x.id)).toEqual(["n-ok"]);
+
+    const invalid = await adminRequest("/conversations?status=999");
+    expect(invalid.status).toBe(400);
+  });
 });

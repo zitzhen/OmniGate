@@ -77,6 +77,28 @@ export async function recordConversation(
   return id;
 }
 
+export type ConversationStatusFilter = "ok" | "error" | "4xx" | "5xx" | `${number}`;
+
+export function parseConversationStatusFilter(
+  raw: string | undefined | null,
+): ConversationStatusFilter | null | "invalid" {
+  if (raw === undefined || raw === null) return null;
+  const normalized = raw.trim().toLowerCase();
+  if (!normalized || normalized === "all") return null;
+  if (normalized === "ok" || normalized === "success") return "ok";
+  if (normalized === "error" || normalized === "errors") return "error";
+  if (normalized === "4xx" || normalized === "5xx") return normalized;
+  if (/^[1-5]\d{2}$/u.test(normalized)) return normalized as `${number}`;
+  return "invalid";
+}
+
+function escapeLikePattern(value: string): string {
+  return value.replace(/[\\%_]/gu, "\\$&");
+}
+
+const ERROR_CONDITION_SQL = "(c.status >= 400 OR (c.error IS NOT NULL AND c.error != ''))";
+const OK_CONDITION_SQL = "(c.status < 400 AND (c.error IS NULL OR c.error = ''))";
+
 export interface ConversationListQuery {
   limit?: number;
   offset?: number;
@@ -84,6 +106,8 @@ export interface ConversationListQuery {
   upstream?: string;
   apiKeyId?: string;
   sessionId?: string;
+  status?: string;
+  error?: string;
 }
 
 export interface ConversationSummary {
@@ -115,7 +139,7 @@ function computeCacheHitRate(promptTokens: number, cachedTokens: number): number
 export async function listConversations(
   db: SqlDatabase,
   query: ConversationListQuery = {},
-): Promise<{ items: ConversationSummary[]; total: number }> {
+): Promise<{ items: ConversationSummary[]; total: number; error_count: number }> {
   const limit = Math.max(1, Math.min(100, query.limit ?? 50));
   const offset = Math.max(0, query.offset ?? 0);
   const where: string[] = [];
@@ -137,13 +161,35 @@ export async function listConversations(
     where.push("c.session_id = ?");
     binds.push(query.sessionId);
   }
+  const parsedStatus = parseConversationStatusFilter(query.status);
+  if (parsedStatus === "error") {
+    where.push(ERROR_CONDITION_SQL);
+  } else if (parsedStatus === "ok") {
+    where.push(OK_CONDITION_SQL);
+  } else if (parsedStatus === "4xx") {
+    where.push("(c.status >= 400 AND c.status < 500)");
+  } else if (parsedStatus === "5xx") {
+    where.push("c.status >= 500");
+  } else if (parsedStatus && parsedStatus !== "invalid") {
+    where.push("c.status = ?");
+    binds.push(Number(parsedStatus));
+  }
+  const errorTerm = query.error?.trim();
+  if (errorTerm) {
+    where.push("c.error LIKE ? ESCAPE '\\'");
+    binds.push(`%${escapeLikePattern(errorTerm)}%`);
+  }
 
   const clause = where.length > 0 ? `WHERE ${where.join(" AND ")}` : "";
 
   const countRow = await db
-    .prepare(`SELECT COUNT(*) AS count FROM conversations c ${clause}`)
+    .prepare(
+      `SELECT COUNT(*) AS count,
+              COALESCE(SUM(CASE WHEN ${ERROR_CONDITION_SQL} THEN 1 ELSE 0 END), 0) AS error_count
+       FROM conversations c ${clause}`,
+    )
     .bind(...binds)
-    .first<{ count: number }>();
+    .first<{ count: number; error_count: number }>();
 
   const rows = await db
     .prepare(
@@ -173,7 +219,11 @@ export async function listConversations(
     cache_hit_rate: computeCacheHitRate(r.prompt_tokens, r.cached_tokens),
   }));
 
-  return { items, total: countRow?.count ?? 0 };
+  return {
+    items,
+    total: countRow?.count ?? 0,
+    error_count: countRow?.error_count ?? 0,
+  };
 }
 
 export interface ConversationDetail extends ConversationSummary {
@@ -305,7 +355,7 @@ export async function getConversationStats(db: SqlDatabase): Promise<{
     db
       .prepare(
         `SELECT COUNT(*) AS requests,
-                SUM(CASE WHEN status >= 400 THEN 1 ELSE 0 END) AS errors,
+                COALESCE(SUM(CASE WHEN status >= 400 OR (error IS NOT NULL AND error != '') THEN 1 ELSE 0 END), 0) AS errors,
                 COALESCE(SUM(prompt_tokens), 0) AS prompt_tokens,
                 COALESCE(SUM(completion_tokens), 0) AS completion_tokens,
                 COALESCE(SUM(cached_tokens), 0) AS cached_tokens
@@ -316,7 +366,7 @@ export async function getConversationStats(db: SqlDatabase): Promise<{
     db
       .prepare(
         `SELECT COUNT(*) AS requests,
-                SUM(CASE WHEN status >= 400 THEN 1 ELSE 0 END) AS errors,
+                COALESCE(SUM(CASE WHEN status >= 400 OR (error IS NOT NULL AND error != '') THEN 1 ELSE 0 END), 0) AS errors,
                 COALESCE(SUM(prompt_tokens), 0) AS prompt_tokens,
                 COALESCE(SUM(completion_tokens), 0) AS completion_tokens,
                 COALESCE(SUM(cached_tokens), 0) AS cached_tokens
@@ -327,7 +377,7 @@ export async function getConversationStats(db: SqlDatabase): Promise<{
       .prepare(
         `SELECT substr(created_at, 1, 10) AS day,
                 COUNT(*) AS requests,
-                SUM(CASE WHEN status >= 400 THEN 1 ELSE 0 END) AS errors,
+                COALESCE(SUM(CASE WHEN status >= 400 OR (error IS NOT NULL AND error != '') THEN 1 ELSE 0 END), 0) AS errors,
                 COALESCE(SUM(prompt_tokens), 0) AS prompt_tokens,
                 COALESCE(SUM(completion_tokens), 0) AS completion_tokens,
                 COALESCE(SUM(cached_tokens), 0) AS cached_tokens

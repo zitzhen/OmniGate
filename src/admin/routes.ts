@@ -8,6 +8,7 @@ import {
   getConversationDetail,
   getConversationStats,
   listConversations,
+  parseConversationStatusFilter,
   pruneExpiredConversations,
 } from "../conversations";
 import { ApiError, constantTimeEquals, extractBearer, readJson } from "../lib/http";
@@ -415,6 +416,21 @@ adminRoutes.get("/workbuddy/:region/login/:state", async (c) => {
 adminRoutes.get("/conversations", async (c) => {
   const limit = Number(c.req.query("limit") ?? 50);
   const offset = Number(c.req.query("offset") ?? 0);
+  const rawStatus = c.req.query("status");
+  const errorsOnly = c.req.query("errors_only");
+  const effectiveStatus =
+    rawStatus !== undefined && rawStatus !== ""
+      ? rawStatus
+      : errorsOnly === "1" || errorsOnly === "true"
+        ? "error"
+        : undefined;
+  const parsedStatus = parseConversationStatusFilter(effectiveStatus);
+  if (parsedStatus === "invalid") {
+    throw new ApiError(
+      400,
+      "Invalid status filter; expected 'all', 'ok', 'error', '4xx', '5xx', or an HTTP status code (100-599)",
+    );
+  }
   const data = await listConversations(c.env.DB, {
     limit: Number.isFinite(limit) ? limit : 50,
     offset: Number.isFinite(offset) ? offset : 0,
@@ -422,6 +438,8 @@ adminRoutes.get("/conversations", async (c) => {
     upstream: c.req.query("upstream") || undefined,
     apiKeyId: c.req.query("api_key_id") || undefined,
     sessionId: c.req.query("session_id") || undefined,
+    status: parsedStatus ?? undefined,
+    error: c.req.query("error") || undefined,
   });
   return c.json({ ok: true, ...data });
 });

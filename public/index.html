@@ -161,15 +161,44 @@
           <div class="card-head">
             <h2>加密对话记录</h2>
             <div class="actions">
-              <select id="conv-filter-key" class="input-sm">
+              <button id="conv-prune-expired-btn" class="btn small">清理过期记录</button>
+              <button id="conv-clear-all-btn" class="btn danger small">清空全部对话</button>
+            </div>
+          </div>
+          <div class="filter-toolbar">
+            <div id="conv-quick-status" class="quick-filters" role="group" aria-label="按错误状态快速筛选">
+              <button type="button" class="filter-chip active" data-conv-status="">全部</button>
+              <button type="button" class="filter-chip" data-conv-status="error">仅错误</button>
+              <button type="button" class="filter-chip" data-conv-status="ok">仅成功</button>
+              <button type="button" class="filter-chip" data-conv-status="4xx">4xx 错误</button>
+              <button type="button" class="filter-chip" data-conv-status="5xx">5xx 错误</button>
+              <button type="button" class="filter-chip" data-conv-status="429">429 限流</button>
+              <button type="button" class="filter-chip" data-conv-status="502">502 上游异常</button>
+            </div>
+            <form id="conv-filter-form" class="filter-bar">
+              <select id="conv-filter-status" class="input-sm" aria-label="按状态筛选">
+                <option value="">全部状态</option>
+                <option value="error">仅错误 (4xx / 5xx)</option>
+                <option value="ok">仅成功 (2xx / 3xx)</option>
+                <option value="4xx">4xx 客户端/限流</option>
+                <option value="5xx">5xx 服务端/上游</option>
+                <option value="400">HTTP 400</option>
+                <option value="401">HTTP 401</option>
+                <option value="402">HTTP 402</option>
+                <option value="429">HTTP 429</option>
+                <option value="500">HTTP 500</option>
+                <option value="502">HTTP 502</option>
+                <option value="503">HTTP 503</option>
+              </select>
+              <select id="conv-filter-key" class="input-sm" aria-label="按 API 密钥筛选">
                 <option value="">全部 API 密钥</option>
               </select>
               <input id="conv-filter-model" placeholder="按模型筛选" class="input-sm" />
               <input id="conv-filter-upstream" placeholder="按上游筛选" class="input-sm" />
-              <button id="conv-search-btn" class="btn small">查询</button>
-              <button id="conv-prune-expired-btn" class="btn small">清理过期记录</button>
-              <button id="conv-clear-all-btn" class="btn danger small">清空全部对话</button>
-            </div>
+              <input id="conv-filter-error" placeholder="按错误信息筛选" class="input-sm input-error-q" />
+              <button id="conv-search-btn" type="submit" class="btn small primary">查询</button>
+              <button id="conv-reset-btn" type="button" class="btn small ghost">重置</button>
+            </form>
           </div>
           <div id="conv-list"></div>
           <div class="pager" id="conv-pager"></div>
@@ -201,6 +230,7 @@
           <button id="modal-close" class="btn small ghost" type="button">关闭</button>
         </div>
       </div>
+      <div id="modal-error-banner" class="error-banner hidden"></div>
       <div id="modal-aperture-wrap" class="modal-body-flex">
         <iframe id="modal-aperture-frame" class="aperture-frame" sandbox="allow-scripts" title="Aperture Conversation Viewer"></iframe>
       </div>
