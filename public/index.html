@@ -25,6 +25,7 @@
       <nav class="tabs" id="nav-tabs">
         <button data-tab="overview" class="tab active">概览与设置</button>
         <button data-tab="workbuddy" class="tab">WorkBuddy 账号</button>
+        <button data-tab="trae" class="tab">Trae 账号</button>
         <button data-tab="keys" class="tab">API 密钥</button>
         <button data-tab="upstreams" class="tab">通用上游</button>
         <button data-tab="conversations" class="tab">对话记录</button>
@@ -66,7 +67,7 @@
 
         <div class="card">
           <h2>快速接入</h2>
-          <p class="muted">模型路由：<code>wb-cn/&lt;model&gt;</code>（WorkBuddy 国内）、<code>wb-ai/&lt;model&gt;</code>（WorkBuddy 国际）、<code>&lt;alias&gt;/&lt;model&gt;</code>（通用上游），或在 API Key 上绑定默认上游。</p>
+          <p class="muted">模型路由：<code>wb-cn/&lt;model&gt;</code>（WorkBuddy 国内）、<code>wb-ai/&lt;model&gt;</code>（WorkBuddy 国际）、<code>trae-cn/&lt;model&gt;</code>（Trae 国内）、<code>&lt;alias&gt;/&lt;model&gt;</code>（通用上游），或在 API Key 上绑定默认上游。</p>
           <pre class="code-box" id="quickstart-snippet"></pre>
         </div>
       </section>
@@ -115,13 +116,38 @@
         </div>
       </section>
 
+      <!-- Trae CN Accounts -->
+      <section id="tab-trae" class="tab-panel hidden">
+        <div class="card">
+          <div class="card-head">
+            <h2>Trae 国内版 (<code>trae-cn</code>)</h2>
+            <div class="actions">
+              <button class="btn small" data-trae-refresh="cn">刷新目录/积分</button>
+            </div>
+          </div>
+          <div id="trae-list-cn"></div>
+        </div>
+
+        <div class="card">
+          <h2>导入 Trae CN 凭证</h2>
+          <p class="muted small-text">自动识别：本机 <code>storage.json</code> 中 <code>iCubeAuthInfo://icube.cloudide</code> 的原始值（<code>tc</code> 加密 base64）、整份 <code>storage.json</code>、解密后的 JSON 或纯 JWT。</p>
+          <form id="trae-import-form" class="form-grid">
+            <textarea id="trae-credential" class="textarea-cred" placeholder="粘贴 tc 密文 / 解密后 JSON / 纯 JWT" required></textarea>
+            <div class="form-row">
+              <input id="trae-nickname" placeholder="备注昵称（可选，留空自动取账号名）" />
+              <button type="submit" class="btn primary">导入账号</button>
+            </div>
+          </form>
+        </div>
+      </section>
+
       <!-- API Keys -->
       <section id="tab-keys" class="tab-panel hidden">
         <div class="card">
           <h2>创建 API 密钥</h2>
           <form id="key-form" class="form-row">
             <input id="key-name" placeholder="名称（如 Codex / Claude Code）" required />
-            <input id="key-upstream" placeholder="默认上游 alias（可选：wb-cn / wb-ai）" />
+            <input id="key-upstream" placeholder="默认上游 alias（可选：wb-cn / wb-ai / trae-cn）" />
             <input id="key-max-conc" type="number" min="1" placeholder="并发上限（空=不限）" />
             <input id="key-token-limit" type="number" min="1" placeholder="总 Token 上限（空=不限）" />
             <input id="key-daily-limit" type="number" min="1" placeholder="每日 Token 上限（空=不限）" />

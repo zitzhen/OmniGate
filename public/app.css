@@ -92,13 +92,19 @@ code { background: #222632; padding: 2px 6px; border-radius: 4px; font-size: 12p
 
 .region-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap: 16px; }
 
-input, select {
+input, select, textarea {
   background: #10131a;
   color: var(--text);
   border: 1px solid var(--border);
   border-radius: 6px;
   padding: 8px 10px;
   font-size: 13px;
+}
+.textarea-cred {
+  width: 100%;
+  min-height: 92px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  resize: vertical;
 }
 .input-sm { padding: 5px 8px; width: 150px; }
 .input-error-q { width: 190px; }
