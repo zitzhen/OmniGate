@@ -14,6 +14,7 @@ import {
 import { buildUpstreamUrl } from "../openai/generic";
 import { decryptUpstreamKey, resolveRoute } from "../openai/router";
 import { aggregateSseToChatCompletion, extractJsonUsage } from "../openai/sse";
+import { dispatchTraeChat } from "../trae/dispatch";
 import { dispatchWorkBuddyChat, poolStub } from "../workbuddy/dispatch";
 import {
   anthropicToOpenAIRequest,
@@ -131,17 +132,26 @@ export async function handleAnthropicMessages(c: Context<AppEnv>): Promise<Respo
   let accountId: string | null = null;
   let wbRegion: WorkBuddyRegion | null = null;
 
-  if (target.kind === "workbuddy") {
-    wbRegion = target.region;
+  if (target.kind === "workbuddy" || target.kind === "trae") {
+    wbRegion = target.kind === "workbuddy" ? target.region : null;
     let dispatched: Awaited<ReturnType<typeof dispatchWorkBuddyChat>>;
     try {
-      dispatched = await dispatchWorkBuddyChat(
-        c.env,
-        target.region,
-        openAiReq,
-        sessionKey,
-        c.req.raw.signal,
-      );
+      dispatched =
+        target.kind === "trae"
+          ? await dispatchTraeChat(
+              c.env,
+              target.edition,
+              openAiReq,
+              { sessionKey, allowDefaultFallback: target.allowDefaultFallback },
+              c.req.raw.signal,
+            )
+          : await dispatchWorkBuddyChat(
+              c.env,
+              target.region,
+              openAiReq,
+              sessionKey,
+              c.req.raw.signal,
+            );
     } catch (error) {
       await releaseLease();
       throw error;

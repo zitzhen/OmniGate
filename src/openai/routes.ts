@@ -13,10 +13,12 @@ import {
   parseModelCreditMultiplier,
   recordKeyUsage,
 } from "../lib/keys";
+import { dispatchTraeChat, traePoolStub } from "../trae/dispatch";
+import { TRAE_VARIANTS } from "../trae/variants";
 import { dispatchWorkBuddyChat, poolStub } from "../workbuddy/dispatch";
 import { WORKBUDDY_VARIANTS } from "../workbuddy/variants";
 import { buildUpstreamUrl, forwardGenericRequest } from "./generic";
-import { decryptUpstreamKey, listUpstreams, resolveRoute } from "./router";
+import { decryptUpstreamKey, listUpstreams, resolveRoute, type ResolvedTarget } from "./router";
 import { aggregateSseToChatCompletion, tapSseStream } from "./sse";
 
 export const openaiRoutes = new Hono<AppEnv>();
@@ -84,7 +86,17 @@ async function aggregateModelList(c: Context<AppEnv>): Promise<ModelEntry[]> {
     }
   });
 
-  // 2. Enabled generic OpenAI upstreams
+  // 2. Trae catalogs (served from TraePoolDO cache)
+  const traeTasks = TRAE_VARIANTS.map(async (variant) => {
+    try {
+      const models = await traePoolStub(c.env, variant.edition).getCatalog(false);
+      return models.map((m) => ({ id: `${variant.alias}/${m.id}`, ownedBy: variant.alias }));
+    } catch {
+      return [];
+    }
+  });
+
+  // 3. Enabled generic OpenAI upstreams
   const upstreams = (await listUpstreams(c.env.DB)).filter((u) => u.enabled === 1);
   const genericTasks = upstreams.map(async (u) => {
     try {
@@ -106,7 +118,7 @@ async function aggregateModelList(c: Context<AppEnv>): Promise<ModelEntry[]> {
     }
   });
 
-  const groups = await Promise.all([...wbTasks, ...genericTasks]);
+  const groups = await Promise.all([...wbTasks, ...traeTasks, ...genericTasks]);
   for (const group of groups) {
     for (const item of group) push(item.id, item.ownedBy);
   }
@@ -165,6 +177,34 @@ async function lookupWorkBuddyMultiplier(
   }
 }
 
+type PooledTarget = Extract<ResolvedTarget, { kind: "workbuddy" | "trae" }>;
+
+async function dispatchPooledChat(
+  env: Env,
+  target: PooledTarget,
+  body: Record<string, unknown>,
+  sessionKey: string,
+  signal?: AbortSignal,
+) {
+  if (target.kind === "trae") {
+    return dispatchTraeChat(
+      env,
+      target.edition,
+      body,
+      { sessionKey, allowDefaultFallback: target.allowDefaultFallback },
+      signal,
+    );
+  }
+  return dispatchWorkBuddyChat(env, target.region, body, sessionKey, signal);
+}
+
+async function lookupPooledMultiplier(env: Env, target: PooledTarget): Promise<number> {
+  if (target.kind === "workbuddy") {
+    return lookupWorkBuddyMultiplier(env, target.region, target.upstreamModel);
+  }
+  return 1;
+}
+
 async function handleChatCompletions(c: Context<AppEnv>): Promise<Response> {
   const apiKey = requireKey(c);
   assertKeyQuota(apiKey);
@@ -193,14 +233,14 @@ async function handleChatCompletions(c: Context<AppEnv>): Promise<Response> {
     });
   }
 
-  // WorkBuddy dispatch
+  // Built-in pooled provider dispatch (WorkBuddy / Trae)
   const startedAt = Date.now();
   const outboundBody = { ...body, model: target.upstreamModel };
-  let dispatched: Awaited<ReturnType<typeof dispatchWorkBuddyChat>>;
+  let dispatched: Awaited<ReturnType<typeof dispatchPooledChat>>;
   try {
-    dispatched = await dispatchWorkBuddyChat(
+    dispatched = await dispatchPooledChat(
       c.env,
-      target.region,
+      target,
       outboundBody,
       sessionKey,
       c.req.raw.signal,
@@ -251,7 +291,7 @@ async function handleChatCompletions(c: Context<AppEnv>): Promise<Response> {
       const totalTokens = summary.usage.promptTokens + summary.usage.completionTokens;
       c.executionCtx.waitUntil(
         (async () => {
-          const multiplier = await lookupWorkBuddyMultiplier(c.env, target.region, target.upstreamModel);
+          const multiplier = await lookupPooledMultiplier(c.env, target);
           const credits = computeCreditCost({
             promptTokens: summary.usage.promptTokens,
             completionTokens: summary.usage.completionTokens,
@@ -337,7 +377,7 @@ async function handleChatCompletions(c: Context<AppEnv>): Promise<Response> {
     tapped.done
       .then(async (summary) => {
         const totalTokens = summary.usage.promptTokens + summary.usage.completionTokens;
-        const multiplier = await lookupWorkBuddyMultiplier(c.env, target.region, target.upstreamModel);
+        const multiplier = await lookupPooledMultiplier(c.env, target);
         const credits = computeCreditCost({
           promptTokens: summary.usage.promptTokens,
           completionTokens: summary.usage.completionTokens,
@@ -392,10 +432,10 @@ async function handleGenericOnlyRelay(c: Context<AppEnv>, path: string): Promise
     throw new ApiError(400, "Field `model` is required", "invalid_request_error", "missing_field");
   }
   const target = await resolveRoute(c.env.DB, apiKey, rawModel);
-  if (target.kind === "workbuddy") {
+  if (target.kind === "workbuddy" || target.kind === "trae") {
     throw new ApiError(
       400,
-      `WorkBuddy does not support /v1/${path}; only /v1/chat/completions and /v1/models are supported.`,
+      `${target.kind === "trae" ? "Trae" : "WorkBuddy"} does not support /v1/${path}; only /v1/chat/completions, /v1/messages, and /v1/models are supported.`,
       "invalid_request_error",
       "unsupported_endpoint",
     );

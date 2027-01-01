@@ -1,6 +1,7 @@
-import type { ApiKeyRow, SqlDatabase, UpstreamRow, WorkBuddyRegion } from "../types";
+import type { ApiKeyRow, SqlDatabase, TraeEdition, UpstreamRow, WorkBuddyRegion } from "../types";
 import { decryptText, encryptText } from "../lib/crypto";
 import { ApiError } from "../lib/http";
+import { RESERVED_TRAE_ALIASES, traeEditionForAlias } from "../trae/variants";
 import { regionForAlias, RESERVED_WORKBUDDY_ALIASES } from "../workbuddy/variants";
 
 export type ResolvedTarget =
@@ -10,6 +11,14 @@ export type ResolvedTarget =
       alias: "wb-cn" | "wb-ai";
       requestedModel: string;
       upstreamModel: string;
+    }
+  | {
+      kind: "trae";
+      edition: TraeEdition;
+      alias: "trae-cn";
+      requestedModel: string;
+      upstreamModel: string;
+      allowDefaultFallback: boolean;
     }
   | {
       kind: "generic";
@@ -64,8 +73,8 @@ export async function createUpstream(
   if (!alias || !/^[a-z0-9][a-z0-9_-]{0,48}$/u.test(alias)) {
     throw new ApiError(400, "Upstream alias must match ^[a-z0-9][a-z0-9_-]{0,48}$");
   }
-  if (RESERVED_WORKBUDDY_ALIASES.has(alias)) {
-    throw new ApiError(400, `Alias '${alias}' is reserved for built-in WorkBuddy routing`);
+  if (RESERVED_WORKBUDDY_ALIASES.has(alias) || RESERVED_TRAE_ALIASES.has(alias)) {
+    throw new ApiError(400, `Alias '${alias}' is reserved for built-in provider routing`);
   }
   const baseUrl = input.baseUrl.trim().replace(/\/+$/u, "");
   try {
@@ -172,9 +181,9 @@ export async function decryptUpstreamKey(upstream: UpstreamRow, secret: string):
 
 /**
  * Resolves the target backend for a request:
- * 1. Explicit `wb-cn/<model>` or `wb-ai/<model>` prefix -> WorkBuddy CN / Global
+ * 1. Explicit `wb-cn/<model>`, `wb-ai/<model>`, or `trae-cn/<model>` prefix
  * 2. Explicit `<alias>/<model>` where `<alias>` exists in enabled generic upstreams
- * 3. API key's pinned `upstream_alias` (`wb-cn`, `wb-ai`, or a generic upstream alias)
+ * 3. API key's pinned `upstream_alias` (`wb-cn`, `wb-ai`, `trae-cn`, or a generic upstream alias)
  * 4. Default enabled generic upstream
  */
 export async function resolveRoute(
@@ -194,6 +203,17 @@ export async function resolveRoute(
         alias: wbRegion === "global" ? "wb-ai" : "wb-cn",
         requestedModel: model,
         upstreamModel: bareModel,
+      };
+    }
+    const traeEdition = traeEditionForAlias(alias);
+    if (traeEdition) {
+      return {
+        kind: "trae",
+        edition: traeEdition,
+        alias: "trae-cn",
+        requestedModel: model,
+        upstreamModel: bareModel,
+        allowDefaultFallback: false,
       };
     }
     const generic = await upstreamByAlias(db, alias);
@@ -217,6 +237,17 @@ export async function resolveRoute(
         alias: pinnedRegion === "global" ? "wb-ai" : "wb-cn",
         requestedModel: model,
         upstreamModel: model,
+      };
+    }
+    const pinnedTrae = traeEditionForAlias(apiKey.upstream_alias);
+    if (pinnedTrae) {
+      return {
+        kind: "trae",
+        edition: pinnedTrae,
+        alias: "trae-cn",
+        requestedModel: model,
+        upstreamModel: model,
+        allowDefaultFallback: alias === null,
       };
     }
     const pinnedGeneric = await upstreamByAlias(db, apiKey.upstream_alias);
@@ -244,7 +275,7 @@ export async function resolveRoute(
 
   throw new ApiError(
     503,
-    "No upstream resolved. Use a `wb-cn/<model>` or `wb-ai/<model>` prefix, or configure a default upstream in the admin panel.",
+    "No upstream resolved. Use a `wb-cn/<model>`, `wb-ai/<model>`, or `trae-cn/<model>` prefix, or configure a default upstream in the admin panel.",
     "configuration_error",
     "no_upstream",
   );
