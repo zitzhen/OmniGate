@@ -1,0 +1,576 @@
+(() => {
+  const STORAGE_KEY = "omnigate_admin_key";
+  let adminKey = sessionStorage.getItem(STORAGE_KEY) || "";
+  let convOffset = 0;
+  const CONV_LIMIT = 25;
+  const pollTimers = { cn: null, global: null };
+
+  const $ = (id) => document.getElementById(id);
+
+  function toast(msg) {
+    const el = $("toast");
+    el.textContent = msg;
+    el.classList.remove("hidden");
+    setTimeout(() => el.classList.add("hidden"), 3000);
+  }
+
+  function esc(s) {
+    return String(s ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  async function api(path, options = {}) {
+    const res = await fetch(`/admin/api${path}`, {
+      ...options,
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${adminKey}`,
+        ...(options.headers || {}),
+      },
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.status === 401) {
+      logout();
+      throw new Error("ADMIN_KEY 无效或已失效");
+    }
+    if (!res.ok) {
+      throw new Error(data?.error?.message || data?.message || `HTTP ${res.status}`);
+    }
+    return data;
+  }
+
+  function logout() {
+    adminKey = "";
+    sessionStorage.removeItem(STORAGE_KEY);
+    $("app-view").classList.add("hidden");
+    $("login-view").classList.remove("hidden");
+  }
+
+  async function enterApp() {
+    $("login-view").classList.add("hidden");
+    $("app-view").classList.remove("hidden");
+    const origin = location.origin;
+    $("quickstart-snippet").textContent =
+`curl ${origin}/v1/chat/completions \\
+  -H "Authorization: Bearer sk-og-..." \\
+  -H "Content-Type: application/json" \\
+  -d '{"model":"wb-cn/deepseek-v4.1-flash","messages":[{"role":"user","content":"Hello"}]}'`;
+    await loadOverview();
+  }
+
+  $("login-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    $("login-error").textContent = "";
+    adminKey = $("admin-key-input").value.trim();
+    try {
+      await api("/ping");
+      sessionStorage.setItem(STORAGE_KEY, adminKey);
+      $("admin-key-input").value = "";
+      await enterApp();
+    } catch (err) {
+      adminKey = "";
+      $("login-error").textContent = err.message;
+    }
+  });
+
+  $("logout-btn").addEventListener("click", logout);
+
+  // Tab navigation
+  $("nav-tabs").addEventListener("click", (e) => {
+    const btn = e.target.closest("button[data-tab]");
+    if (!btn) return;
+    const tab = btn.dataset.tab;
+    document.querySelectorAll("#nav-tabs .tab").forEach((b) => b.classList.toggle("active", b === btn));
+    document.querySelectorAll(".tab-panel").forEach((p) => p.classList.toggle("hidden", p.id !== `tab-${tab}`));
+    if (tab === "overview") loadOverview();
+    if (tab === "workbuddy") loadWorkBuddy();
+    if (tab === "keys") loadKeys();
+    if (tab === "upstreams") loadUpstreams();
+    if (tab === "conversations") loadConversations();
+  });
+
+  // -------------------------------------------------------------------------
+  // Overview & Settings
+  // -------------------------------------------------------------------------
+  async function loadOverview() {
+    try {
+      const data = await api("/stats");
+      const s = data.stats;
+      const c = data.counts;
+      $("stats-cards").innerHTML = [
+        ["今日请求 / 错误", `${s.today.requests} / ${s.today.errors}`],
+        ["今日 Token（入/出）", `${s.today.prompt_tokens} / ${s.today.completion_tokens}`],
+        ["累计请求", s.total.requests],
+        ["WorkBuddy 国内可用", `${c.cnActive} / ${c.cnAccounts}`],
+        ["WorkBuddy 国际可用", `${c.aiActive} / ${c.aiAccounts}`],
+        ["活跃密钥 / 通用上游", `${c.apiKeys} / ${c.upstreams}`],
+      ]
+        .map(([k, v]) => `<div class="stat-card"><div class="stat-label">${esc(k)}</div><div class="stat-val">${esc(v)}</div></div>`)
+        .join("");
+
+      $("set-log-conv").checked = !!data.settings.logConversations;
+      $("set-ret-enabled").checked = !!data.settings.logRetentionEnabled;
+      $("set-ret-days").value = data.settings.logRetentionDays;
+    } catch (err) {
+      toast(err.message);
+    }
+  }
+
+  $("settings-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    try {
+      await api("/settings", {
+        method: "PATCH",
+        body: JSON.stringify({
+          logConversations: $("set-log-conv").checked,
+          logRetentionEnabled: $("set-ret-enabled").checked,
+          logRetentionDays: Number($("set-ret-days").value || 30),
+        }),
+      });
+      toast("设置已保存");
+    } catch (err) {
+      toast(err.message);
+    }
+  });
+
+  // -------------------------------------------------------------------------
+  // WorkBuddy
+  // -------------------------------------------------------------------------
+  async function loadWorkBuddy() {
+    for (const region of ["cn", "global"]) {
+      try {
+        const data = await api(`/workbuddy/${region}/accounts`);
+        renderWbList(region, data.accounts || []);
+      } catch (err) {
+        $(`wb-list-${region}`).innerHTML = `<p class="error-text">${esc(err.message)}</p>`;
+      }
+    }
+  }
+
+  function renderWbList(region, accounts) {
+    const el = $(`wb-list-${region}`);
+    if (!accounts.length) {
+      el.innerHTML = `<p class="muted">暂无账号，请点击「链接登录」或下方导入 Token。</p>`;
+      return;
+    }
+    el.innerHTML = `<table>
+      <thead><tr><th>账号</th><th>状态</th><th>积分 / 模型</th><th>操作</th></tr></thead>
+      <tbody>
+        ${accounts
+          .map((a) => {
+            const statusPill = a.disabled
+              ? `<span class="pill warn">已停用</span>`
+              : a.cooling
+                ? `<span class="pill err">冷却 ${Math.ceil(a.cooldownRemainingMs / 1000)}s</span>`
+                : `<span class="pill ok">正常</span>`;
+            const credits = a.credits?.remaining !== undefined ? `余 ${a.credits.remaining}` : "-";
+            const err = a.lastError ? `<div class="small-text error-text">${esc(a.lastError.slice(0, 80))}</div>` : "";
+            return `<tr>
+              <td><div>${esc(a.nickname || a.id)}</div><div class="small-text muted">${esc(a.id)}</div>${err}</td>
+              <td>${statusPill}</td>
+              <td>${esc(credits)} / ${a.modelCount} 模型</td>
+              <td class="actions">
+                <button class="btn small" data-wb-test="${region}" data-id="${esc(a.id)}">测试</button>
+                <button class="btn small" data-wb-toggle="${region}" data-id="${esc(a.id)}" data-disabled="${!a.disabled}">${a.disabled ? "启用" : "停用"}</button>
+                <button class="btn small danger" data-wb-del="${region}" data-id="${esc(a.id)}">删除</button>
+              </td>
+            </tr>`;
+          })
+          .join("")}
+      </tbody>
+    </table>`;
+  }
+
+  document.addEventListener("click", async (e) => {
+    const loginBtn = e.target.closest("[data-wb-login]");
+    if (loginBtn) {
+      const region = loginBtn.dataset.wbLogin;
+      const box = $(`wb-login-status-${region}`);
+      try {
+        const res = await api(`/workbuddy/${region}/login`, { method: "POST" });
+        box.classList.remove("hidden");
+        box.innerHTML = `请在浏览器打开授权链接完成登录：<a href="${esc(res.authUrl)}" target="_blank" rel="noopener">${esc(res.authUrl)}</a>（正在等待授权…）`;
+        window.open(res.authUrl, "_blank", "noopener");
+        if (pollTimers[region]) clearInterval(pollTimers[region]);
+        pollTimers[region] = setInterval(async () => {
+          try {
+            const poll = await api(`/workbuddy/${region}/login/${encodeURIComponent(res.state)}`);
+            if (poll.status === "ok") {
+              clearInterval(pollTimers[region]);
+              box.classList.add("hidden");
+              toast(`登录成功：${poll.account.nickname || poll.account.id}`);
+              loadWorkBuddy();
+            } else if (poll.status === "expired" || poll.status === "error") {
+              clearInterval(pollTimers[region]);
+              box.textContent = `登录失败：${poll.message}`;
+            }
+          } catch (err) {
+            clearInterval(pollTimers[region]);
+            box.textContent = `轮询异常：${err.message}`;
+          }
+        }, 2500);
+      } catch (err) {
+        toast(err.message);
+      }
+      return;
+    }
+
+    const refreshBtn = e.target.closest("[data-wb-refresh]");
+    if (refreshBtn) {
+      const region = refreshBtn.dataset.wbRefresh;
+      try {
+        const r = await api(`/workbuddy/${region}/refresh`, { method: "POST" });
+        toast(`刷新完成：${r.modelCount} 个模型，积分成功 ${r.credits.ok}`);
+        loadWorkBuddy();
+      } catch (err) {
+        toast(err.message);
+      }
+      return;
+    }
+
+    const checkinBtn = e.target.closest("[data-wb-checkin]");
+    if (checkinBtn) {
+      const region = checkinBtn.dataset.wbCheckin;
+      try {
+        const r = await api(`/workbuddy/${region}/checkin`, { method: "POST" });
+        const okCount = r.results.filter((x) => x.ok).length;
+        toast(`签到完成：${okCount}/${r.results.length} 成功`);
+      } catch (err) {
+        toast(err.message);
+      }
+      return;
+    }
+
+    const testBtn = e.target.closest("[data-wb-test]");
+    if (testBtn) {
+      try {
+        const r = await api(`/workbuddy/${testBtn.dataset.wbTest}/accounts/${encodeURIComponent(testBtn.dataset.id)}/test`, { method: "POST" });
+        toast(r.ok ? `测试通过 (${r.result.model})` : `测试失败：${r.result.message}`);
+        loadWorkBuddy();
+      } catch (err) {
+        toast(err.message);
+      }
+      return;
+    }
+
+    const toggleBtn = e.target.closest("[data-wb-toggle]");
+    if (toggleBtn) {
+      try {
+        await api(`/workbuddy/${toggleBtn.dataset.wbToggle}/accounts/${encodeURIComponent(toggleBtn.dataset.id)}`, {
+          method: "PATCH",
+          body: JSON.stringify({ disabled: toggleBtn.dataset.disabled === "true" }),
+        });
+        loadWorkBuddy();
+      } catch (err) {
+        toast(err.message);
+      }
+      return;
+    }
+
+    const delBtn = e.target.closest("[data-wb-del]");
+    if (delBtn) {
+      if (!confirm("确定删除此账号？")) return;
+      try {
+        await api(`/workbuddy/${delBtn.dataset.wbDel}/accounts/${encodeURIComponent(delBtn.dataset.id)}`, { method: "DELETE" });
+        toast("已删除");
+        loadWorkBuddy();
+      } catch (err) {
+        toast(err.message);
+      }
+    }
+  });
+
+  $("wb-import-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const region = $("wb-region").value;
+    try {
+      await api(`/workbuddy/${region}/accounts`, {
+        method: "POST",
+        body: JSON.stringify({
+          accessToken: $("wb-token").value.trim(),
+          refreshToken: $("wb-refresh").value.trim() || undefined,
+          nickname: $("wb-nickname").value.trim() || undefined,
+        }),
+      });
+      $("wb-token").value = "";
+      $("wb-refresh").value = "";
+      $("wb-nickname").value = "";
+      toast("导入成功");
+      loadWorkBuddy();
+    } catch (err) {
+      toast(err.message);
+    }
+  });
+
+  // -------------------------------------------------------------------------
+  // API Keys
+  // -------------------------------------------------------------------------
+  async function loadKeys() {
+    try {
+      const data = await api("/keys");
+      const list = data.keys || [];
+      $("keys-list").innerHTML = !list.length
+        ? `<p class="muted">暂无密钥</p>`
+        : `<table>
+          <thead><tr><th>名称</th><th>前缀</th><th>默认上游</th><th>状态</th><th>最后使用</th><th>操作</th></tr></thead>
+          <tbody>
+            ${list
+              .map((k) => `<tr>
+                <td>${esc(k.name)}</td>
+                <td><code>${esc(k.key_hint)}</code></td>
+                <td>${esc(k.upstream_alias || "-")}</td>
+                <td>${k.revoked_at ? `<span class="pill err">已吊销</span>` : `<span class="pill ok">正常</span>`}</td>
+                <td class="small-text muted">${esc(k.last_used_at ? k.last_used_at.slice(0, 19).replace("T", " ") : "-")}</td>
+                <td class="actions">
+                  ${k.revoked_at ? "" : `<button class="btn small" data-key-revoke="${esc(k.id)}">吊销</button>`}
+                  <button class="btn small danger" data-key-del="${esc(k.id)}">删除</button>
+                </td>
+              </tr>`)
+              .join("")}
+          </tbody>
+        </table>`;
+    } catch (err) {
+      toast(err.message);
+    }
+  }
+
+  $("key-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    try {
+      const r = await api("/keys", {
+        method: "POST",
+        body: JSON.stringify({
+          name: $("key-name").value.trim(),
+          upstream_alias: $("key-upstream").value.trim() || null,
+        }),
+      });
+      $("key-name").value = "";
+      $("key-upstream").value = "";
+      const box = $("new-key-box");
+      box.classList.remove("hidden");
+      box.innerHTML = `新密钥（仅显示一次，请立即复制）：<code>${esc(r.plaintext)}</code>`;
+      loadKeys();
+    } catch (err) {
+      toast(err.message);
+    }
+  });
+
+  $("keys-list").addEventListener("click", async (e) => {
+    const rev = e.target.closest("[data-key-revoke]");
+    if (rev) {
+      await api(`/keys/${rev.dataset.keyRevoke}/revoke`, { method: "POST" });
+      toast("已吊销");
+      loadKeys();
+      return;
+    }
+    const del = e.target.closest("[data-key-del]");
+    if (del && confirm("确定删除此密钥？")) {
+      await api(`/keys/${del.dataset.keyDel}`, { method: "DELETE" });
+      toast("已删除");
+      loadKeys();
+    }
+  });
+
+  // -------------------------------------------------------------------------
+  // Generic Upstreams
+  // -------------------------------------------------------------------------
+  async function loadUpstreams() {
+    try {
+      const data = await api("/upstreams");
+      const list = data.upstreams || [];
+      $("upstreams-list").innerHTML = !list.length
+        ? `<p class="muted">暂无通用上游（WorkBuddy 内置 wb-cn / wb-ai 无需在此添加）</p>`
+        : `<table>
+          <thead><tr><th>Alias</th><th>Base URL</th><th>Key</th><th>状态</th><th>操作</th></tr></thead>
+          <tbody>
+            ${list
+              .map((u) => `<tr>
+                <td><code>${esc(u.alias)}</code> ${u.is_default ? `<span class="pill ok">默认</span>` : ""}</td>
+                <td>${esc(u.base_url)}</td>
+                <td>${u.has_api_key ? "已配置" : "无"}</td>
+                <td>${u.enabled ? `<span class="pill ok">启用</span>` : `<span class="pill warn">停用</span>`}</td>
+                <td class="actions">
+                  ${u.is_default ? "" : `<button class="btn small" data-up-default="${esc(u.id)}">设为默认</button>`}
+                  <button class="btn small" data-up-toggle="${esc(u.id)}" data-enabled="${!u.enabled}">${u.enabled ? "停用" : "启用"}</button>
+                  <button class="btn small danger" data-up-del="${esc(u.id)}">删除</button>
+                </td>
+              </tr>`)
+              .join("")}
+          </tbody>
+        </table>`;
+    } catch (err) {
+      toast(err.message);
+    }
+  }
+
+  $("upstream-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    try {
+      await api("/upstreams", {
+        method: "POST",
+        body: JSON.stringify({
+          alias: $("up-alias").value.trim(),
+          base_url: $("up-url").value.trim(),
+          api_key: $("up-key").value.trim() || null,
+          is_default: $("up-default").checked,
+        }),
+      });
+      $("up-alias").value = "";
+      $("up-url").value = "";
+      $("up-key").value = "";
+      $("up-default").checked = false;
+      toast("已添加上游");
+      loadUpstreams();
+    } catch (err) {
+      toast(err.message);
+    }
+  });
+
+  $("upstreams-list").addEventListener("click", async (e) => {
+    const def = e.target.closest("[data-up-default]");
+    if (def) {
+      await api(`/upstreams/${def.dataset.upDefault}`, { method: "PATCH", body: JSON.stringify({ is_default: true }) });
+      loadUpstreams();
+      return;
+    }
+    const tog = e.target.closest("[data-up-toggle]");
+    if (tog) {
+      await api(`/upstreams/${tog.dataset.upToggle}`, { method: "PATCH", body: JSON.stringify({ enabled: tog.dataset.enabled === "true" }) });
+      loadUpstreams();
+      return;
+    }
+    const del = e.target.closest("[data-up-del]");
+    if (del && confirm("确定删除此上游？")) {
+      await api(`/upstreams/${del.dataset.upDel}`, { method: "DELETE" });
+      toast("已删除");
+      loadUpstreams();
+    }
+  });
+
+  // -------------------------------------------------------------------------
+  // Conversations
+  // -------------------------------------------------------------------------
+  async function loadConversations() {
+    try {
+      const qs = new URLSearchParams({ limit: String(CONV_LIMIT), offset: String(convOffset) });
+      const model = $("conv-filter-model").value.trim();
+      const upstream = $("conv-filter-upstream").value.trim();
+      if (model) qs.set("model", model);
+      if (upstream) qs.set("upstream", upstream);
+
+      const data = await api(`/conversations?${qs}`);
+      const list = data.items || [];
+      $("conv-list").innerHTML = !list.length
+        ? `<p class="muted">暂无对话记录</p>`
+        : `<table>
+          <thead><tr><th>时间</th><th>上游 / 账号</th><th>模型</th><th>状态</th><th>Token (入/出/缓存)</th><th>耗时</th><th>操作</th></tr></thead>
+          <tbody>
+            ${list
+              .map((c) => `<tr>
+                <td class="small-text muted">${esc(c.created_at.slice(0, 19).replace("T", " "))}</td>
+                <td><code>${esc(c.upstream)}</code>${c.account ? `<div class="small-text muted">${esc(c.account)}</div>` : ""}</td>
+                <td>${esc(c.model)}</td>
+                <td><span class="pill ${c.status < 400 ? "ok" : "err"}">${c.status}</span>${c.stream ? " SSE" : ""}</td>
+                <td>${c.prompt_tokens} / ${c.completion_tokens} / ${c.cached_tokens}</td>
+                <td>${c.duration_ms}ms</td>
+                <td class="actions">
+                  <button class="btn small" data-conv-view="${esc(c.id)}">查看</button>
+                  <button class="btn small danger" data-conv-del="${esc(c.id)}">删除</button>
+                </td>
+              </tr>`)
+              .join("")}
+          </tbody>
+        </table>`;
+
+      const page = Math.floor(convOffset / CONV_LIMIT) + 1;
+      const totalPages = Math.max(1, Math.ceil((data.total || 0) / CONV_LIMIT));
+      $("conv-pager").innerHTML = `
+        <span class="muted small-text">共 ${data.total} 条 · 第 ${page}/${totalPages} 页</span>
+        <button class="btn small" id="conv-prev" ${convOffset <= 0 ? "disabled" : ""}>上一页</button>
+        <button class="btn small" id="conv-next" ${convOffset + CONV_LIMIT >= data.total ? "disabled" : ""}>下一页</button>
+      `;
+    } catch (err) {
+      toast(err.message);
+    }
+  }
+
+  $("conv-search-btn").addEventListener("click", () => {
+    convOffset = 0;
+    loadConversations();
+  });
+
+  $("conv-prune-expired-btn").addEventListener("click", async () => {
+    try {
+      const r = await api("/conversations/prune", { method: "POST", body: "{}" });
+      toast(`已清理 ${r.deleted} 条过期记录`);
+      loadConversations();
+    } catch (err) {
+      toast(err.message);
+    }
+  });
+
+  $("conv-clear-all-btn").addEventListener("click", async () => {
+    if (!confirm("确定清空 D1 中的全部对话记录？此操作不可恢复！")) return;
+    try {
+      const r = await api("/conversations/prune", { method: "POST", body: JSON.stringify({ all: true }) });
+      toast(`已清空 ${r.deleted} 条记录`);
+      convOffset = 0;
+      loadConversations();
+    } catch (err) {
+      toast(err.message);
+    }
+  });
+
+  $("conv-pager").addEventListener("click", (e) => {
+    if (e.target.id === "conv-prev" && convOffset >= CONV_LIMIT) {
+      convOffset -= CONV_LIMIT;
+      loadConversations();
+    } else if (e.target.id === "conv-next") {
+      convOffset += CONV_LIMIT;
+      loadConversations();
+    }
+  });
+
+  $("conv-list").addEventListener("click", async (e) => {
+    const view = e.target.closest("[data-conv-view]");
+    if (view) {
+      try {
+        const r = await api(`/conversations/${view.dataset.convView}`);
+        const c = r.conversation;
+        $("modal-meta").textContent = `${c.created_at} · ${c.upstream} · ${c.model} · HTTP ${c.status} · ${c.duration_ms}ms${c.truncated ? " · [已截断]" : ""}`;
+        $("modal-req").textContent = JSON.stringify(c.request, null, 2);
+        $("modal-res").textContent = JSON.stringify(c.response, null, 2);
+        $("modal-backdrop").classList.remove("hidden");
+      } catch (err) {
+        toast(err.message);
+      }
+      return;
+    }
+    const del = e.target.closest("[data-conv-del]");
+    if (del) {
+      if (!confirm("确定删除此条对话记录？")) return;
+      try {
+        await api(`/conversations/${del.dataset.convDel}`, { method: "DELETE" });
+        toast("已删除");
+        loadConversations();
+      } catch (err) {
+        toast(err.message);
+      }
+    }
+  });
+
+  $("modal-close").addEventListener("click", () => $("modal-backdrop").classList.add("hidden"));
+  $("modal-backdrop").addEventListener("click", (e) => {
+    if (e.target === $("modal-backdrop")) $("modal-backdrop").classList.add("hidden");
+  });
+
+  // Boot
+  if (adminKey) {
+    api("/ping").then(enterApp).catch(logout);
+  } else {
+    $("login-view").classList.remove("hidden");
+  }
+})();

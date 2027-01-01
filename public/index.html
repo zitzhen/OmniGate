@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>OmniGate 管理面板</title>
+  <link rel="stylesheet" href="/app.css" />
+</head>
+<body>
+  <div id="login-view" class="center-box hidden">
+    <div class="card login-card">
+      <h1>OmniGate</h1>
+      <p class="muted">请输入 <code>ADMIN_KEY</code> 进入管理面板</p>
+      <form id="login-form">
+        <input id="admin-key-input" type="password" placeholder="ADMIN_KEY" required autocomplete="current-password" />
+        <button type="submit" class="btn primary">登录</button>
+      </form>
+      <p id="login-error" class="error-text"></p>
+    </div>
+  </div>
+
+  <div id="app-view" class="hidden">
+    <header class="topbar">
+      <div class="brand">OmniGate <span class="badge">v0.2</span></div>
+      <nav class="tabs" id="nav-tabs">
+        <button data-tab="overview" class="tab active">概览与设置</button>
+        <button data-tab="workbuddy" class="tab">WorkBuddy 账号</button>
+        <button data-tab="keys" class="tab">API 密钥</button>
+        <button data-tab="upstreams" class="tab">通用上游</button>
+        <button data-tab="conversations" class="tab">对话记录</button>
+      </nav>
+      <button id="logout-btn" class="btn ghost small">退出</button>
+    </header>
+
+    <main class="container">
+      <div id="toast" class="toast hidden"></div>
+
+      <!-- Overview & Settings -->
+      <section id="tab-overview" class="tab-panel">
+        <div class="grid stats-grid" id="stats-cards"></div>
+
+        <div class="card">
+          <h2>对话记录与保留策略</h2>
+          <form id="settings-form" class="form-grid">
+            <label class="switch-row">
+              <input type="checkbox" id="set-log-conv" />
+              <span>记录用户对话到 D1（AES-GCM 加密存储）</span>
+            </label>
+            <label class="switch-row">
+              <input type="checkbox" id="set-ret-enabled" />
+              <span>开启自动清理过期对话记录（Cron 每 15 分钟检查）</span>
+            </label>
+            <label class="inline-field">
+              <span>自动保留天数</span>
+              <input type="number" id="set-ret-days" min="1" max="3650" value="30" />
+            </label>
+            <div>
+              <button type="submit" class="btn primary">保存设置</button>
+            </div>
+          </form>
+        </div>
+
+        <div class="card">
+          <h2>快速接入</h2>
+          <p class="muted">模型路由：<code>wb-cn/&lt;model&gt;</code>（WorkBuddy 国内）、<code>wb-ai/&lt;model&gt;</code>（WorkBuddy 国际）、<code>&lt;alias&gt;/&lt;model&gt;</code>（通用上游），或在 API Key 上绑定默认上游。</p>
+          <pre class="code-box" id="quickstart-snippet"></pre>
+        </div>
+      </section>
+
+      <!-- WorkBuddy Accounts -->
+      <section id="tab-workbuddy" class="tab-panel hidden">
+        <div class="region-grid">
+          <div class="card">
+            <div class="card-head">
+              <h2>国内版 (<code>wb-cn</code>)</h2>
+              <div class="actions">
+                <button class="btn small" data-wb-login="cn">链接登录</button>
+                <button class="btn small" data-wb-refresh="cn">刷新目录/积分</button>
+                <button class="btn small" data-wb-checkin="cn">一键签到</button>
+              </div>
+            </div>
+            <div id="wb-login-status-cn" class="notice hidden"></div>
+            <div id="wb-list-cn"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h2>国际版 (<code>wb-ai</code>)</h2>
+              <div class="actions">
+                <button class="btn small" data-wb-login="global">链接登录</button>
+                <button class="btn small" data-wb-refresh="global">刷新目录/积分</button>
+              </div>
+            </div>
+            <div id="wb-login-status-global" class="notice hidden"></div>
+            <div id="wb-list-global"></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>手动导入 WorkBuddy Token</h2>
+          <form id="wb-import-form" class="form-row">
+            <select id="wb-region">
+              <option value="cn">国内版 (cn / wb-cn)</option>
+              <option value="global">国际版 (global / wb-ai)</option>
+            </select>
+            <input id="wb-token" placeholder="accessToken（必填）" required />
+            <input id="wb-refresh" placeholder="refreshToken（可选，用于自动续期）" />
+            <input id="wb-nickname" placeholder="备注昵称（可选）" />
+            <button type="submit" class="btn primary">导入账号</button>
+          </form>
+        </div>
+      </section>
+
+      <!-- API Keys -->
+      <section id="tab-keys" class="tab-panel hidden">
+        <div class="card">
+          <h2>创建 API 密钥</h2>
+          <form id="key-form" class="form-row">
+            <input id="key-name" placeholder="名称（如 Codex / Claude Code）" required />
+            <input id="key-upstream" placeholder="默认上游 alias（可选：wb-cn / wb-ai / 自定义）" />
+            <button type="submit" class="btn primary">创建密钥</button>
+          </form>
+          <div id="new-key-box" class="notice hidden"></div>
+        </div>
+        <div class="card">
+          <h2>已有密钥</h2>
+          <div id="keys-list"></div>
+        </div>
+      </section>
+
+      <!-- Generic Upstreams -->
+      <section id="tab-upstreams" class="tab-panel hidden">
+        <div class="card">
+          <h2>添加通用 OpenAI 上游</h2>
+          <form id="upstream-form" class="form-row">
+            <input id="up-alias" placeholder="alias（如 openai / deepseek）" required />
+            <input id="up-url" placeholder="Base URL（如 https://api.openai.com）" required />
+            <input id="up-key" type="password" placeholder="上游 API Key（可选）" />
+            <label class="switch-inline"><input type="checkbox" id="up-default" /> 设为默认</label>
+            <button type="submit" class="btn primary">添加上游</button>
+          </form>
+        </div>
+        <div class="card">
+          <h2>上游列表</h2>
+          <div id="upstreams-list"></div>
+        </div>
+      </section>
+
+      <!-- Conversations -->
+      <section id="tab-conversations" class="tab-panel hidden">
+        <div class="card">
+          <div class="card-head">
+            <h2>D1 加密对话记录</h2>
+            <div class="actions">
+              <input id="conv-filter-model" placeholder="按模型筛选" class="input-sm" />
+              <input id="conv-filter-upstream" placeholder="按上游筛选" class="input-sm" />
+              <button id="conv-search-btn" class="btn small">查询</button>
+              <button id="conv-prune-expired-btn" class="btn small">清理过期记录</button>
+              <button id="conv-clear-all-btn" class="btn danger small">清空全部对话</button>
+            </div>
+          </div>
+          <div id="conv-list"></div>
+          <div class="pager" id="conv-pager"></div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Conversation detail modal -->
+  <div id="modal-backdrop" class="modal-backdrop hidden">
+    <div class="modal">
+      <div class="card-head">
+        <h2 id="modal-title">对话详情（已解密）</h2>
+        <button id="modal-close" class="btn small ghost">关闭</button>
+      </div>
+      <div id="modal-meta" class="muted small-text"></div>
+      <h3>Request</h3>
+      <pre id="modal-req" class="code-box tall"></pre>
+      <h3>Response</h3>
+      <pre id="modal-res" class="code-box tall"></pre>
+    </div>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>
