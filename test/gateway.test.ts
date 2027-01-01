@@ -100,6 +100,16 @@ describe("Admin auth, API keys, and generic OpenAI proxy", () => {
     expect(detail.conversation.request.messages[0]?.content).toBe("Secret user prompt");
     expect(detail.conversation.prompt_tokens).toBe(10);
 
+    // Aperture HTML render endpoint returns self-contained HTML with rendered turns
+    const renderRes = await adminFetch(`/conversations/${rawRow!.id}/render?theme=editorial&redact=true`);
+    expect(renderRes.status).toBe(200);
+    expect(renderRes.headers.get("content-type")).toContain("text/html");
+    const html = await renderRes.text();
+    expect(html.toLowerCase()).toContain("<!doctype html>");
+    expect(html).toContain("Aperture");
+    expect(html).toContain("Secret user prompt");
+    expect(html).toContain("Hi from mock!");
+
     // Manual single delete works
     const delRes = await adminFetch(`/conversations/${rawRow!.id}`, { method: "DELETE" });
     expect(delRes.status).toBe(200);

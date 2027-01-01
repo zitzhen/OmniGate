@@ -170,18 +170,38 @@
     </main>
   </div>
 
-  <!-- Conversation detail modal -->
+  <!-- Conversation detail modal (Aperture graphical viewer + raw JSON toggle) -->
   <div id="modal-backdrop" class="modal-backdrop hidden">
-    <div class="modal">
-      <div class="card-head">
-        <h2 id="modal-title">对话详情（已解密）</h2>
-        <button id="modal-close" class="btn small ghost">关闭</button>
+    <div class="modal modal-wide">
+      <div class="card-head modal-head">
+        <div>
+          <h2 id="modal-title">对话详情（Aperture 视图）</h2>
+          <div id="modal-meta" class="muted small-text"></div>
+        </div>
+        <div class="actions">
+          <div class="seg-group">
+            <button id="modal-mode-aperture" class="btn small primary" type="button">Aperture 视图</button>
+            <button id="modal-mode-raw" class="btn small" type="button">原始 JSON</button>
+          </div>
+          <select id="modal-theme" class="input-sm" style="width:auto">
+            <option value="dark">Ink Dark</option>
+            <option value="editorial">Paper Editorial</option>
+            <option value="swiss">Swiss Technical</option>
+          </select>
+          <label class="switch-inline"><input type="checkbox" id="modal-redact" checked /> 脱敏</label>
+          <button id="modal-export-html" class="btn small" type="button">导出 HTML</button>
+          <button id="modal-close" class="btn small ghost" type="button">关闭</button>
+        </div>
       </div>
-      <div id="modal-meta" class="muted small-text"></div>
-      <h3>Request</h3>
-      <pre id="modal-req" class="code-box tall"></pre>
-      <h3>Response</h3>
-      <pre id="modal-res" class="code-box tall"></pre>
+      <div id="modal-aperture-wrap" class="modal-body-flex">
+        <iframe id="modal-aperture-frame" class="aperture-frame" sandbox="allow-scripts" title="Aperture Conversation Viewer"></iframe>
+      </div>
+      <div id="modal-raw-wrap" class="modal-body-scroll hidden">
+        <h3>Request</h3>
+        <pre id="modal-req" class="code-box tall"></pre>
+        <h3>Response</h3>
+        <pre id="modal-res" class="code-box tall"></pre>
+      </div>
     </div>
   </div>
 

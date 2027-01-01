@@ -47,7 +47,7 @@ app.get("*", async (c) => {
   if (!c.env.ASSETS) {
     return c.text("OmniGate is running. Admin panel assets were not bundled.", 200);
   }
-  return c.env.ASSETS.fetch(c.req.raw);
+  return (await c.env.ASSETS.fetch(c.req.raw as never)) as unknown as Response;
 });
 
 app.notFound((c) => c.json(errorBody("Not found", "invalid_request_error", "not_found"), 404));
