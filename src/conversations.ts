@@ -237,32 +237,48 @@ export async function pruneExpiredConversations(env: Env): Promise<number> {
   return deleteConversationsBefore(env.DB, cutoff);
 }
 
+export interface TokenBucketStats {
+  requests: number;
+  errors: number;
+  prompt_tokens: number;
+  completion_tokens: number;
+  total_tokens: number;
+  cached_tokens: number;
+  uncached_tokens: number;
+  cache_hit_rate: number | null;
+  cache_miss_rate: number | null;
+}
+
+function buildBucketStats(row: {
+  requests: number;
+  errors: number;
+  prompt_tokens: number;
+  completion_tokens: number;
+  cached_tokens: number;
+} | null | undefined): TokenBucketStats {
+  const prompt = row?.prompt_tokens ?? 0;
+  const completion = row?.completion_tokens ?? 0;
+  const cached = Math.min(prompt, row?.cached_tokens ?? 0);
+  const uncached = Math.max(0, prompt - cached);
+  const hitRate = computeCacheHitRate(prompt, cached);
+  const missRate = hitRate !== null ? Math.max(0, 1 - hitRate) : null;
+  return {
+    requests: row?.requests ?? 0,
+    errors: row?.errors ?? 0,
+    prompt_tokens: prompt,
+    completion_tokens: completion,
+    total_tokens: prompt + completion,
+    cached_tokens: cached,
+    uncached_tokens: uncached,
+    cache_hit_rate: hitRate,
+    cache_miss_rate: missRate,
+  };
+}
+
 export async function getConversationStats(db: D1Database): Promise<{
-  today: {
-    requests: number;
-    errors: number;
-    prompt_tokens: number;
-    completion_tokens: number;
-    cached_tokens: number;
-    cache_hit_rate: number | null;
-  };
-  last7Days: {
-    day: string;
-    requests: number;
-    errors: number;
-    prompt_tokens: number;
-    completion_tokens: number;
-    cached_tokens: number;
-    cache_hit_rate: number | null;
-  }[];
-  total: {
-    requests: number;
-    errors: number;
-    prompt_tokens: number;
-    completion_tokens: number;
-    cached_tokens: number;
-    cache_hit_rate: number | null;
-  };
+  today: TokenBucketStats;
+  last7Days: (TokenBucketStats & { day: string })[];
+  total: TokenBucketStats;
 }> {
   const todayPrefix = new Date().toISOString().slice(0, 10);
   const sevenDaysAgo = new Date(Date.now() - 6 * 24 * 3600 * 1000).toISOString().slice(0, 10);
@@ -305,31 +321,12 @@ export async function getConversationStats(db: D1Database): Promise<{
       .all<{ day: string; requests: number; errors: number; prompt_tokens: number; completion_tokens: number; cached_tokens: number }>(),
   ]);
 
-  const todayPrompt = todayRow?.prompt_tokens ?? 0;
-  const todayCached = todayRow?.cached_tokens ?? 0;
-  const totalPrompt = totalRow?.prompt_tokens ?? 0;
-  const totalCached = totalRow?.cached_tokens ?? 0;
-
   return {
-    today: {
-      requests: todayRow?.requests ?? 0,
-      errors: todayRow?.errors ?? 0,
-      prompt_tokens: todayPrompt,
-      completion_tokens: todayRow?.completion_tokens ?? 0,
-      cached_tokens: todayCached,
-      cache_hit_rate: computeCacheHitRate(todayPrompt, todayCached),
-    },
+    today: buildBucketStats(todayRow),
     last7Days: (dailyRows.results ?? []).map((d) => ({
-      ...d,
-      cache_hit_rate: computeCacheHitRate(d.prompt_tokens, d.cached_tokens),
+      day: d.day,
+      ...buildBucketStats(d),
     })),
-    total: {
-      requests: totalRow?.requests ?? 0,
-      errors: totalRow?.errors ?? 0,
-      prompt_tokens: totalPrompt,
-      completion_tokens: totalRow?.completion_tokens ?? 0,
-      cached_tokens: totalCached,
-      cache_hit_rate: computeCacheHitRate(totalPrompt, totalCached),
-    },
+    total: buildBucketStats(totalRow),
   };
 }

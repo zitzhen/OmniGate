@@ -86,6 +86,9 @@ code { background: #222632; padding: 2px 6px; border-radius: 4px; font-size: 12p
 }
 .stat-label { color: var(--muted); font-size: 12px; }
 .stat-val { font-size: 22px; font-weight: 700; margin-top: 4px; }
+.stat-sub { color: var(--muted); font-size: 12px; margin-top: 4px; }
+.stat-card-wide { grid-column: span 2; }
+@media (max-width: 600px) { .stat-card-wide { grid-column: span 1; } }
 
 .region-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap: 16px; }
 
