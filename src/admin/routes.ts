@@ -60,6 +60,9 @@ adminRoutes.patch("/settings", async (c) => {
     ...(typeof body["logRetentionDays"] === "number"
       ? { logRetentionDays: body["logRetentionDays"] }
       : {}),
+    ...(typeof body["compactTokenUnits"] === "boolean"
+      ? { compactTokenUnits: body["compactTokenUnits"] }
+      : {}),
   });
   return c.json({ ok: true, settings });
 });

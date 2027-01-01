@@ -5,6 +5,7 @@ export interface RuntimeSettings {
   logConversations: boolean;
   logRetentionEnabled: boolean;
   logRetentionDays: number;
+  compactTokenUnits: boolean;
 }
 
 function parseBool(raw: string | undefined, fallback: boolean): boolean {
@@ -30,6 +31,7 @@ export async function getRuntimeSettings(db: D1Database, env: Env): Promise<Runt
     logConversations: parseBool(map.get("log_conversations") ?? env.LOG_CONVERSATIONS, true),
     logRetentionEnabled: parseBool(map.get("log_retention_enabled") ?? env.LOG_RETENTION_ENABLED, true),
     logRetentionDays: parsePositiveInt(map.get("log_retention_days") ?? env.LOG_RETENTION_DAYS, 30),
+    compactTokenUnits: parseBool(map.get("compact_token_units"), true),
   };
 }
 
@@ -49,6 +51,9 @@ export async function updateRuntimeSettings(
   if (typeof patch.logRetentionDays === "number" && Number.isFinite(patch.logRetentionDays)) {
     const days = Math.max(1, Math.min(3650, Math.floor(patch.logRetentionDays)));
     entries.push(["log_retention_days", String(days)]);
+  }
+  if (typeof patch.compactTokenUnits === "boolean") {
+    entries.push(["compact_token_units", String(patch.compactTokenUnits)]);
   }
 
   for (const [key, value] of entries) {

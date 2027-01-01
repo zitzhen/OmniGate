@@ -107,21 +107,23 @@ describe("Admin auth, API keys, and generic OpenAI proxy", () => {
     expect(afterList.total).toBe(0);
   });
 
-  it("toggles 30-day retention switch via settings API", async () => {
+  it("toggles 30-day retention switch and compact units via settings API", async () => {
     const get1 = (await (await adminFetch("/settings")).json()) as {
-      settings: { logRetentionEnabled: boolean; logRetentionDays: number };
+      settings: { logRetentionEnabled: boolean; logRetentionDays: number; compactTokenUnits: boolean };
     };
     expect(get1.settings.logRetentionEnabled).toBe(true);
     expect(get1.settings.logRetentionDays).toBe(30);
+    expect(get1.settings.compactTokenUnits).toBe(true);
 
     const patch = (await (
       await adminFetch("/settings", {
         method: "PATCH",
-        body: JSON.stringify({ logRetentionEnabled: false, logRetentionDays: 60 }),
+        body: JSON.stringify({ logRetentionEnabled: false, logRetentionDays: 60, compactTokenUnits: false }),
       })
-    ).json()) as { settings: { logRetentionEnabled: boolean; logRetentionDays: number } };
+    ).json()) as { settings: { logRetentionEnabled: boolean; logRetentionDays: number; compactTokenUnits: boolean } };
     expect(patch.settings.logRetentionEnabled).toBe(false);
     expect(patch.settings.logRetentionDays).toBe(60);
+    expect(patch.settings.compactTokenUnits).toBe(false);
   });
 });
 

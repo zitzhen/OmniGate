@@ -1,6 +1,7 @@
 (() => {
   const STORAGE_KEY = "omnigate_admin_key";
   let adminKey = sessionStorage.getItem(STORAGE_KEY) || "";
+  let compactUnitsEnabled = true;
   let convOffset = 0;
   const CONV_LIMIT = 25;
   const pollTimers = { cn: null, global: null };
@@ -102,7 +103,14 @@
 
   function fmtNum(n) {
     const num = Number(n ?? 0);
-    return Number.isFinite(num) ? num.toLocaleString("en-US") : "0";
+    if (!Number.isFinite(num)) return "0";
+    if (!compactUnitsEnabled) return Math.round(num).toLocaleString("en-US");
+    const abs = Math.abs(num);
+    const fmt = (val, suffix) => `${val.toFixed(2).replace(/\.?0+$/u, "")}${suffix}`;
+    if (abs >= 1e9) return fmt(num / 1e9, "B");
+    if (abs >= 1e6) return fmt(num / 1e6, "M");
+    if (abs >= 1e3) return fmt(num / 1e3, "K");
+    return String(Math.round(num));
   }
 
   async function loadOverview() {
@@ -110,9 +118,10 @@
       const data = await api("/stats");
       const s = data.stats;
       const c = data.counts;
+      compactUnitsEnabled = data.settings.compactTokenUnits !== false;
       const totalCard = `<div class="stat-card stat-card-wide">
         <div class="stat-label">累计 Token 消耗</div>
-        <div class="stat-val">${esc(fmtNum(s.total.total_tokens))}</div>
+        <div class="stat-val" title="${esc(Math.round(s.total.total_tokens).toLocaleString("en-US"))}">${esc(fmtNum(s.total.total_tokens))}</div>
         <div class="stat-sub">命中率 ${esc(fmtPct(s.total.cache_hit_rate))} / 非命中率 ${esc(fmtPct(s.total.cache_miss_rate))}</div>
         <div class="stat-sub">未命中 Token：${esc(fmtNum(s.total.uncached_tokens))}（入 ${esc(fmtNum(s.total.prompt_tokens))} / 出 ${esc(fmtNum(s.total.completion_tokens))}）</div>
       </div>`;
@@ -133,6 +142,7 @@
       $("set-log-conv").checked = !!data.settings.logConversations;
       $("set-ret-enabled").checked = !!data.settings.logRetentionEnabled;
       $("set-ret-days").value = data.settings.logRetentionDays;
+      $("set-compact-units").checked = compactUnitsEnabled;
     } catch (err) {
       toast(err.message);
     }
@@ -147,9 +157,11 @@
           logConversations: $("set-log-conv").checked,
           logRetentionEnabled: $("set-ret-enabled").checked,
           logRetentionDays: Number($("set-ret-days").value || 30),
+          compactTokenUnits: $("set-compact-units").checked,
         }),
       });
       toast("设置已保存");
+      await loadOverview();
     } catch (err) {
       toast(err.message);
     }
@@ -493,7 +505,7 @@
                 <td><code>${esc(c.upstream)}</code>${c.account ? `<div class="small-text muted">${esc(c.account)}</div>` : ""}</td>
                 <td>${esc(c.model)}</td>
                 <td><span class="pill ${c.status < 400 ? "ok" : "err"}">${c.status}</span>${c.stream ? " SSE" : ""}</td>
-                <td>${c.prompt_tokens} / ${c.completion_tokens} / ${c.cached_tokens} (${fmtPct(c.cache_hit_rate)})</td>
+                <td title="入 ${c.prompt_tokens} / 出 ${c.completion_tokens} / 缓存 ${c.cached_tokens}">${esc(fmtNum(c.prompt_tokens))} / ${esc(fmtNum(c.completion_tokens))} / ${esc(fmtNum(c.cached_tokens))} (${fmtPct(c.cache_hit_rate)})</td>
                 <td>${c.duration_ms}ms</td>
                 <td class="actions">
                   <button class="btn small" data-conv-view="${esc(c.id)}">查看</button>
