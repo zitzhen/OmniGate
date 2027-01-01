@@ -404,3 +404,111 @@ describe("WorkBuddy multi-account failover, session affinity, and stream:false a
     expect(acc?.creditsError).toBe("");
   });
 });
+
+describe("Per-API-key concurrency, token quota, and credit/balance limits", () => {
+  it("enforces concurrency limit via KeyGuardDO, token quota, and credit balance with top-up/reset", async () => {
+    await adminFetch("/upstreams", {
+      method: "POST",
+      body: JSON.stringify({
+        alias: "billing-demo",
+        base_url: "https://mock-billing.example",
+        api_key: "sk-up",
+        is_default: true,
+      }),
+    });
+
+    // Create a key with max_concurrency=1, token_limit=500, credit_limit=0.01, rate=1000 per 1M tokens
+    const createRes = await adminFetch("/keys", {
+      method: "POST",
+      body: JSON.stringify({
+        name: "limited-client",
+        max_concurrency: 1,
+        token_limit: 500,
+        daily_token_limit: 500,
+        credit_limit: 0.01,
+        credit_per_million_tokens: 1000,
+      }),
+    });
+    expect(createRes.status).toBe(201);
+    const created = (await createRes.json()) as { key: { id: string }; plaintext: string };
+
+    // 1. Concurrency test: hold the single slot in KeyGuardDO, verify request returns 429
+    const guard = env.KEY_GUARD.get(env.KEY_GUARD.idFromName(created.key.id));
+    const held = await guard.acquire(1);
+    expect(held.ok).toBe(true);
+
+    const blockedConc = await apiFetch("/chat/completions", created.plaintext, {
+      method: "POST",
+      body: JSON.stringify({ model: "gpt-4o", messages: [{ role: "user", content: "hi" }] }),
+    });
+    expect(blockedConc.status).toBe(429);
+    const concErr = (await blockedConc.json()) as { error: { code: string } };
+    expect(concErr.error.code).toBe("concurrency_limit_exceeded");
+
+    if (held.ok) await guard.release(held.leaseId);
+
+    // 2. Successful call consumes 100 tokens -> 0.1 credits (exceeds credit_limit 0.01)
+    fetchMock
+      .get("https://mock-billing.example")
+      .intercept({ path: "/v1/chat/completions", method: "POST" })
+      .reply(
+        200,
+        JSON.stringify({
+          id: "c1",
+          object: "chat.completion",
+          created: 1700000000,
+          model: "gpt-4o",
+          choices: [{ index: 0, message: { role: "assistant", content: "done" }, finish_reason: "stop" }],
+          usage: { prompt_tokens: 60, completion_tokens: 40, total_tokens: 100 },
+        }),
+        { headers: { "content-type": "application/json" } },
+      );
+
+    const okRes = await apiFetch("/chat/completions", created.plaintext, {
+      method: "POST",
+      body: JSON.stringify({ model: "gpt-4o", messages: [{ role: "user", content: "hi" }] }),
+    });
+    expect(okRes.status).toBe(200);
+    await new Promise((r) => setTimeout(r, 50));
+
+    // Verify usage recorded and concurrency slot released
+    expect((await guard.status()).active).toBe(0);
+
+    // 3. Next request should be rejected with 402 credit_limit_exceeded
+    const blockedCredit = await apiFetch("/chat/completions", created.plaintext, {
+      method: "POST",
+      body: JSON.stringify({ model: "gpt-4o", messages: [{ role: "user", content: "again" }] }),
+    });
+    expect(blockedCredit.status).toBe(402);
+    const creditErr = (await blockedCredit.json()) as { error: { code: string } };
+    expect(creditErr.error.code).toBe("credit_limit_exceeded");
+
+    // 4. Top up credits and lower token_limit to 100 -> should now reject with 429 token_limit_exceeded
+    await adminFetch(`/keys/${created.key.id}/usage`, {
+      method: "POST",
+      body: JSON.stringify({ addCredits: 10 }),
+    });
+    await adminFetch(`/keys/${created.key.id}`, {
+      method: "PATCH",
+      body: JSON.stringify({ token_limit: 100 }),
+    });
+
+    const blockedTokens = await apiFetch("/chat/completions", created.plaintext, {
+      method: "POST",
+      body: JSON.stringify({ model: "gpt-4o", messages: [{ role: "user", content: "again" }] }),
+    });
+    expect(blockedTokens.status).toBe(429);
+    const tokErr = (await blockedTokens.json()) as { error: { code: string } };
+    expect(tokErr.error.code).toBe("token_limit_exceeded");
+
+    // 5. Resetting usage unlocks the key
+    const resetRes = await adminFetch(`/keys/${created.key.id}/usage`, {
+      method: "POST",
+      body: JSON.stringify({ resetTokens: true, resetDaily: true, resetCredits: true }),
+    });
+    expect(resetRes.status).toBe(200);
+    const resetBody = (await resetRes.json()) as { key: { tokens_used: number; credits_used: number } };
+    expect(resetBody.key.tokens_used).toBe(0);
+    expect(resetBody.key.credits_used).toBe(0);
+  });
+});

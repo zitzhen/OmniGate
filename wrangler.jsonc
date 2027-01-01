@@ -26,6 +26,10 @@
       {
         "name": "POOL",
         "class_name": "AccountPoolDO"
+      },
+      {
+        "name": "KEY_GUARD",
+        "class_name": "KeyGuardDO"
       }
     ]
   },
@@ -33,6 +37,10 @@
     {
       "tag": "v1",
       "new_sqlite_classes": ["AccountPoolDO"]
+    },
+    {
+      "tag": "v2",
+      "new_sqlite_classes": ["KeyGuardDO"]
     }
   ],
   "triggers": {

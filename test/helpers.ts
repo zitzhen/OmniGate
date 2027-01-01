@@ -1,17 +1,28 @@
 import { env, SELF } from "cloudflare:test";
-import migrationSql from "../migrations/0001_init.sql?raw";
+import migration0001 from "../migrations/0001_init.sql?raw";
+import migration0002 from "../migrations/0002_key_limits.sql?raw";
 
-export async function applyMigrations(): Promise<void> {
-  const withoutComments = migrationSql
+function splitStatements(sql: string): string[] {
+  const withoutComments = sql
     .split(/\r?\n/u)
     .filter((line) => !line.trim().startsWith("--"))
     .join("\n");
-  const statements = withoutComments
+  return withoutComments
     .split(/;\s*(?:\r?\n|$)/u)
     .map((s) => s.trim())
     .filter((s) => s.length > 0);
-  for (const stmt of statements) {
+}
+
+export async function applyMigrations(): Promise<void> {
+  for (const stmt of splitStatements(migration0001)) {
     await env.DB.prepare(stmt).run();
+  }
+  for (const stmt of splitStatements(migration0002)) {
+    try {
+      await env.DB.prepare(stmt).run();
+    } catch (error: unknown) {
+      if (!String(error).includes("duplicate column")) throw error;
+    }
   }
 }
 

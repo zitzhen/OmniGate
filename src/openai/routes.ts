@@ -1,9 +1,17 @@
 import { Hono } from "hono";
 import type { Context } from "hono";
-import type { AppEnv, ApiKeyRow } from "../types";
+import type { AppEnv, ApiKeyRow, Env, WorkBuddyRegion } from "../types";
 import { recordConversation } from "../conversations";
 import { ApiError, extractBearer, readJson } from "../lib/http";
-import { authenticateApiKey, markKeyUsed } from "../lib/keys";
+import { keyGuardStub } from "../lib/key-guard";
+import {
+  assertKeyQuota,
+  authenticateApiKey,
+  computeCreditCost,
+  markKeyUsed,
+  parseModelCreditMultiplier,
+  recordKeyUsage,
+} from "../lib/keys";
 import { dispatchWorkBuddyChat, poolStub } from "../workbuddy/dispatch";
 import { WORKBUDDY_VARIANTS } from "../workbuddy/variants";
 import { buildUpstreamUrl, forwardGenericRequest } from "./generic";
@@ -112,8 +120,47 @@ openaiRoutes.get("/models/:id{.+}", async (c) => {
   return c.json(found);
 });
 
+async function acquireConcurrencyLease(env: Env, apiKey: ApiKeyRow): Promise<() => Promise<void>> {
+  if (apiKey.max_concurrency === null || apiKey.max_concurrency <= 0) {
+    return async () => {};
+  }
+  const stub = keyGuardStub(env, apiKey.id);
+  const res = await stub.acquire(apiKey.max_concurrency);
+  if (!res.ok) {
+    throw new ApiError(
+      429,
+      `Concurrency limit (${res.limit}) reached for API key '${apiKey.name}'`,
+      "rate_limit_error",
+      "concurrency_limit_exceeded",
+    );
+  }
+  let released = false;
+  return async () => {
+    if (released) return;
+    released = true;
+    await stub.release(res.leaseId).catch(() => undefined);
+  };
+}
+
+async function lookupWorkBuddyMultiplier(
+  env: Env,
+  region: WorkBuddyRegion,
+  modelId: string,
+): Promise<number> {
+  try {
+    const models = await poolStub(env, region).getCatalog(false);
+    const matched = models.find((m) => m.id === modelId);
+    if (!matched) return 1;
+    return parseModelCreditMultiplier(matched.credits, matched.free);
+  } catch {
+    return 1;
+  }
+}
+
 async function handleChatCompletions(c: Context<AppEnv>): Promise<Response> {
   const apiKey = requireKey(c);
+  assertKeyQuota(apiKey);
+
   const body = await readJson<Record<string, unknown>>(c);
   const rawModel = typeof body["model"] === "string" ? body["model"].trim() : "";
   if (!rawModel) {
@@ -123,6 +170,7 @@ async function handleChatCompletions(c: Context<AppEnv>): Promise<Response> {
   const target = await resolveRoute(c.env.DB, apiKey, rawModel);
   const sessionKey = sessionKeyFromRequest(c);
   const clientWantsStream = body["stream"] === true;
+  const releaseLease = await acquireConcurrencyLease(c.env, apiKey);
 
   if (target.kind === "generic") {
     return forwardGenericRequest(c, {
@@ -131,23 +179,31 @@ async function handleChatCompletions(c: Context<AppEnv>): Promise<Response> {
       body: { ...body, model: target.upstreamModel },
       requestedModel: target.requestedModel,
       sessionId: sessionKey || null,
-      apiKeyId: apiKey.id,
+      apiKey,
       stream: clientWantsStream,
+      releaseLease,
     });
   }
 
   // WorkBuddy dispatch
   const startedAt = Date.now();
   const outboundBody = { ...body, model: target.upstreamModel };
-  const dispatched = await dispatchWorkBuddyChat(
-    c.env,
-    target.region,
-    outboundBody,
-    sessionKey,
-    c.req.raw.signal,
-  );
+  let dispatched: Awaited<ReturnType<typeof dispatchWorkBuddyChat>>;
+  try {
+    dispatched = await dispatchWorkBuddyChat(
+      c.env,
+      target.region,
+      outboundBody,
+      sessionKey,
+      c.req.raw.signal,
+    );
+  } catch (error) {
+    await releaseLease();
+    throw error;
+  }
 
   if (!dispatched.ok) {
+    await releaseLease();
     c.executionCtx.waitUntil(
       Promise.all([
         recordConversation(c.env, {
@@ -174,34 +230,56 @@ async function handleChatCompletions(c: Context<AppEnv>): Promise<Response> {
   // Non-streaming client: aggregate upstream SSE into standard OpenAI JSON response
   if (!clientWantsStream) {
     if (isUpstreamSse) {
-      const { json, summary } = await aggregateSseToChatCompletion(
-        dispatched.response.body,
-        target.requestedModel,
-      );
+      let aggregated: Awaited<ReturnType<typeof aggregateSseToChatCompletion>>;
+      try {
+        aggregated = await aggregateSseToChatCompletion(
+          dispatched.response.body,
+          target.requestedModel,
+        );
+      } finally {
+        await releaseLease();
+      }
+      const { json, summary } = aggregated;
+      const totalTokens = summary.usage.promptTokens + summary.usage.completionTokens;
       c.executionCtx.waitUntil(
-        Promise.all([
-          recordConversation(c.env, {
-            apiKeyId: apiKey.id,
-            sessionId: sessionKey || null,
-            upstream: target.alias,
-            account: dispatched.accountId,
-            model: target.requestedModel,
-            requestPayload: body,
-            responsePayload: json,
-            status: 200,
-            stream: false,
+        (async () => {
+          const multiplier = await lookupWorkBuddyMultiplier(c.env, target.region, target.upstreamModel);
+          const credits = computeCreditCost({
             promptTokens: summary.usage.promptTokens,
             completionTokens: summary.usage.completionTokens,
             cachedTokens: summary.usage.cachedTokens,
-            durationMs: Date.now() - startedAt,
-          }),
-          markKeyUsed(c.env.DB, apiKey.id),
-        ]).catch(() => undefined),
+            modelMultiplier: multiplier,
+            basePerMillion: apiKey.credit_per_million_tokens,
+          });
+          await Promise.all([
+            recordConversation(c.env, {
+              apiKeyId: apiKey.id,
+              sessionId: sessionKey || null,
+              upstream: target.alias,
+              account: dispatched.accountId,
+              model: target.requestedModel,
+              requestPayload: body,
+              responsePayload: json,
+              status: 200,
+              stream: false,
+              promptTokens: summary.usage.promptTokens,
+              completionTokens: summary.usage.completionTokens,
+              cachedTokens: summary.usage.cachedTokens,
+              durationMs: Date.now() - startedAt,
+            }),
+            recordKeyUsage(c.env.DB, apiKey.id, { tokens: totalTokens, credits }),
+          ]);
+        })().catch(() => undefined),
       );
       return c.json(json, 200, { "x-omnigate-upstream": target.alias });
     }
 
-    const text = await dispatched.response.text();
+    let text: string;
+    try {
+      text = await dispatched.response.text();
+    } finally {
+      await releaseLease();
+    }
     let parsed: unknown = text;
     try {
       parsed = JSON.parse(text);
@@ -236,6 +314,7 @@ async function handleChatCompletions(c: Context<AppEnv>): Promise<Response> {
 
   // Streaming client: passthrough SSE while tapping usage + text for D1 log
   if (!dispatched.response.body) {
+    await releaseLease();
     return new Response("data: [DONE]\n\n", {
       status: 200,
       headers: {
@@ -248,8 +327,17 @@ async function handleChatCompletions(c: Context<AppEnv>): Promise<Response> {
   const tapped = tapSseStream(dispatched.response.body);
   c.executionCtx.waitUntil(
     tapped.done
-      .then((summary) =>
-        Promise.all([
+      .then(async (summary) => {
+        const totalTokens = summary.usage.promptTokens + summary.usage.completionTokens;
+        const multiplier = await lookupWorkBuddyMultiplier(c.env, target.region, target.upstreamModel);
+        const credits = computeCreditCost({
+          promptTokens: summary.usage.promptTokens,
+          completionTokens: summary.usage.completionTokens,
+          cachedTokens: summary.usage.cachedTokens,
+          modelMultiplier: multiplier,
+          basePerMillion: apiKey.credit_per_million_tokens,
+        });
+        await Promise.all([
           recordConversation(c.env, {
             apiKeyId: apiKey.id,
             sessionId: sessionKey || null,
@@ -269,10 +357,11 @@ async function handleChatCompletions(c: Context<AppEnv>): Promise<Response> {
             cachedTokens: summary.usage.cachedTokens,
             durationMs: Date.now() - startedAt,
           }),
-          markKeyUsed(c.env.DB, apiKey.id),
-        ]),
-      )
-      .catch(() => undefined),
+          recordKeyUsage(c.env.DB, apiKey.id, { tokens: totalTokens, credits }),
+        ]);
+      })
+      .catch(() => undefined)
+      .finally(() => releaseLease()),
   );
 
   return new Response(tapped.stream, {
@@ -288,6 +377,7 @@ async function handleChatCompletions(c: Context<AppEnv>): Promise<Response> {
 
 async function handleGenericOnlyRelay(c: Context<AppEnv>, path: string): Promise<Response> {
   const apiKey = requireKey(c);
+  assertKeyQuota(apiKey);
   const body = await readJson<Record<string, unknown>>(c);
   const rawModel = typeof body["model"] === "string" ? body["model"].trim() : "";
   if (!rawModel) {
@@ -302,14 +392,16 @@ async function handleGenericOnlyRelay(c: Context<AppEnv>, path: string): Promise
       "unsupported_endpoint",
     );
   }
+  const releaseLease = await acquireConcurrencyLease(c.env, apiKey);
   return forwardGenericRequest(c, {
     upstream: target.upstream,
     path,
     body: { ...body, model: target.upstreamModel },
     requestedModel: target.requestedModel,
     sessionId: sessionKeyFromRequest(c) || null,
-    apiKeyId: apiKey.id,
+    apiKey,
     stream: body["stream"] === true,
+    releaseLease,
   });
 }
 

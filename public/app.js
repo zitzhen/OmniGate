@@ -347,27 +347,54 @@
   // -------------------------------------------------------------------------
   // API Keys
   // -------------------------------------------------------------------------
+  function optNum(id) {
+    const raw = $(id).value.trim();
+    if (raw === "") return null;
+    const n = Number(raw);
+    return Number.isFinite(n) ? n : null;
+  }
+
+  function fmtCredits(n) {
+    const v = Number(n ?? 0);
+    if (!Number.isFinite(v)) return "0";
+    return Number(v.toFixed(4)).toString();
+  }
+
+  let cachedKeys = [];
+
   async function loadKeys() {
     try {
       const data = await api("/keys");
       const list = data.keys || [];
+      cachedKeys = list;
       $("keys-list").innerHTML = !list.length
         ? `<p class="muted">暂无密钥</p>`
         : `<table>
-          <thead><tr><th>名称</th><th>前缀</th><th>默认上游</th><th>状态</th><th>最后使用</th><th>操作</th></tr></thead>
+          <thead><tr><th>名称 / 前缀</th><th>默认上游</th><th>并发</th><th>Token (总 / 今日)</th><th>积分 / 余额</th><th>状态</th><th>操作</th></tr></thead>
           <tbody>
             ${list
-              .map((k) => `<tr>
-                <td>${esc(k.name)}</td>
-                <td><code>${esc(k.key_hint)}</code></td>
-                <td>${esc(k.upstream_alias || "-")}</td>
-                <td>${k.revoked_at ? `<span class="pill err">已吊销</span>` : `<span class="pill ok">正常</span>`}</td>
-                <td class="small-text muted">${esc(k.last_used_at ? k.last_used_at.slice(0, 19).replace("T", " ") : "-")}</td>
-                <td class="actions">
-                  ${k.revoked_at ? "" : `<button class="btn small" data-key-revoke="${esc(k.id)}">吊销</button>`}
-                  <button class="btn small danger" data-key-del="${esc(k.id)}">删除</button>
-                </td>
-              </tr>`)
+              .map((k) => {
+                const conc = k.max_concurrency !== null ? `${k.active_concurrency} / ${k.max_concurrency}` : `${k.active_concurrency} / ∞`;
+                const tokTotal = `${fmtNum(k.tokens_used)} / ${k.token_limit !== null ? fmtNum(k.token_limit) : "∞"}`;
+                const tokDaily = `今日 ${fmtNum(k.daily_tokens_used)} / ${k.daily_token_limit !== null ? fmtNum(k.daily_token_limit) : "∞"}`;
+                const cred = `${fmtCredits(k.credits_used)} / ${k.credit_limit !== null ? fmtCredits(k.credit_limit) : "∞"}`;
+                const rate = `${fmtCredits(k.credit_per_million_tokens)}/1M`;
+                return `<tr>
+                  <td><div>${esc(k.name)}</div><div class="small-text muted"><code>${esc(k.key_hint)}</code></div></td>
+                  <td>${esc(k.upstream_alias || "-")}</td>
+                  <td>${esc(conc)}</td>
+                  <td><div>${esc(tokTotal)}</div><div class="small-text muted">${esc(tokDaily)}</div></td>
+                  <td><div>${esc(cred)}</div><div class="small-text muted">${esc(rate)}</div></td>
+                  <td>${k.revoked_at ? `<span class="pill err">已吊销</span>` : `<span class="pill ok">正常</span>`}</td>
+                  <td class="actions">
+                    <button class="btn small" data-key-edit="${esc(k.id)}">限额</button>
+                    <button class="btn small" data-key-topup="${esc(k.id)}">充值</button>
+                    <button class="btn small" data-key-reset="${esc(k.id)}">清零</button>
+                    ${k.revoked_at ? "" : `<button class="btn small" data-key-revoke="${esc(k.id)}">吊销</button>`}
+                    <button class="btn small danger" data-key-del="${esc(k.id)}">删除</button>
+                  </td>
+                </tr>`;
+              })
               .join("")}
           </tbody>
         </table>`;
@@ -379,15 +406,26 @@
   $("key-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     try {
+      const rate = optNum("key-credit-rate");
       const r = await api("/keys", {
         method: "POST",
         body: JSON.stringify({
           name: $("key-name").value.trim(),
           upstream_alias: $("key-upstream").value.trim() || null,
+          max_concurrency: optNum("key-max-conc"),
+          token_limit: optNum("key-token-limit"),
+          daily_token_limit: optNum("key-daily-limit"),
+          credit_limit: optNum("key-credit-limit"),
+          ...(rate !== null ? { credit_per_million_tokens: rate } : {}),
         }),
       });
       $("key-name").value = "";
       $("key-upstream").value = "";
+      $("key-max-conc").value = "";
+      $("key-token-limit").value = "";
+      $("key-daily-limit").value = "";
+      $("key-credit-limit").value = "";
+      $("key-credit-rate").value = "";
       const box = $("new-key-box");
       box.classList.remove("hidden");
       box.innerHTML = `新密钥（仅显示一次，请立即复制）：<code>${esc(r.plaintext)}</code>`;
@@ -398,6 +436,80 @@
   });
 
   $("keys-list").addEventListener("click", async (e) => {
+    const edit = e.target.closest("[data-key-edit]");
+    if (edit) {
+      const current = cachedKeys.find((k) => k.id === edit.dataset.keyEdit);
+      if (!current) return;
+      const parsePrompt = (label, cur) => {
+        const ans = prompt(`${label}（留空表示不限；取消则不修改）`, cur === null || cur === undefined ? "" : String(cur));
+        if (ans === null) return undefined;
+        const trimmed = ans.trim();
+        return trimmed === "" ? null : Number(trimmed);
+      };
+      const maxConc = parsePrompt("并发上限", current.max_concurrency);
+      if (maxConc === undefined) return;
+      const tokLimit = parsePrompt("总 Token 上限", current.token_limit);
+      if (tokLimit === undefined) return;
+      const dailyLimit = parsePrompt("每日 Token 上限", current.daily_token_limit);
+      if (dailyLimit === undefined) return;
+      const credLimit = parsePrompt("积分/余额上限", current.credit_limit);
+      if (credLimit === undefined) return;
+      const rateAns = prompt("基准单价（积分/1M Token）", String(current.credit_per_million_tokens ?? 1));
+      if (rateAns === null) return;
+      try {
+        await api(`/keys/${current.id}`, {
+          method: "PATCH",
+          body: JSON.stringify({
+            max_concurrency: maxConc,
+            token_limit: tokLimit,
+            daily_token_limit: dailyLimit,
+            credit_limit: credLimit,
+            credit_per_million_tokens: Number(rateAns.trim() || 1),
+          }),
+        });
+        toast("限额已更新");
+        loadKeys();
+      } catch (err) {
+        toast(err.message);
+      }
+      return;
+    }
+
+    const topup = e.target.closest("[data-key-topup]");
+    if (topup) {
+      const ans = prompt("增加多少积分/余额上限？（如 10）", "10");
+      if (ans === null || ans.trim() === "") return;
+      const delta = Number(ans.trim());
+      if (!Number.isFinite(delta) || delta === 0) return toast("请输入有效数字");
+      try {
+        await api(`/keys/${topup.dataset.keyTopup}/usage`, {
+          method: "POST",
+          body: JSON.stringify({ addCredits: delta }),
+        });
+        toast(`已充值 ${delta}`);
+        loadKeys();
+      } catch (err) {
+        toast(err.message);
+      }
+      return;
+    }
+
+    const reset = e.target.closest("[data-key-reset]");
+    if (reset) {
+      if (!confirm("确定清零该密钥的已用 Token（总/今日）和已用积分？")) return;
+      try {
+        await api(`/keys/${reset.dataset.keyReset}/usage`, {
+          method: "POST",
+          body: JSON.stringify({ resetTokens: true, resetDaily: true, resetCredits: true }),
+        });
+        toast("已清零用量");
+        loadKeys();
+      } catch (err) {
+        toast(err.message);
+      }
+      return;
+    }
+
     const rev = e.target.closest("[data-key-revoke]");
     if (rev) {
       await api(`/keys/${rev.dataset.keyRevoke}/revoke`, { method: "POST" });

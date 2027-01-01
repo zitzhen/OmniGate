@@ -5,11 +5,12 @@ import type { AppEnv, Env } from "./types";
 import { adminRoutes } from "./admin/routes";
 import { pruneExpiredConversations } from "./conversations";
 import { ApiError, errorBody } from "./lib/http";
+import { KeyGuardDO } from "./lib/key-guard";
 import { openaiRoutes } from "./openai/routes";
 import { poolStub } from "./workbuddy/dispatch";
 import { AccountPoolDO } from "./workbuddy/pool";
 
-export { AccountPoolDO };
+export { AccountPoolDO, KeyGuardDO };
 
 const app = new Hono<AppEnv>();
 

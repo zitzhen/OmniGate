@@ -1,4 +1,5 @@
 import type { D1Database, DurableObjectNamespace, Fetcher } from "@cloudflare/workers-types";
+import type { KeyGuardDO } from "./lib/key-guard";
 import type { AccountPoolDO } from "./workbuddy/pool";
 
 export type WorkBuddyRegion = "cn" | "global";
@@ -6,6 +7,7 @@ export type WorkBuddyRegion = "cn" | "global";
 export interface Env {
   DB: D1Database;
   POOL: DurableObjectNamespace<AccountPoolDO>;
+  KEY_GUARD: DurableObjectNamespace<KeyGuardDO>;
   ASSETS?: Fetcher;
   ADMIN_KEY: string;
   SECRET: string;
@@ -20,6 +22,15 @@ export interface ApiKeyRow {
   key_hash: string;
   key_hint: string;
   upstream_alias: string | null;
+  max_concurrency: number | null;
+  token_limit: number | null;
+  daily_token_limit: number | null;
+  tokens_used: number;
+  daily_tokens_used: number;
+  daily_reset_day: string | null;
+  credit_limit: number | null;
+  credits_used: number;
+  credit_per_million_tokens: number;
   created_at: string;
   last_used_at: string | null;
   revoked_at: string | null;
