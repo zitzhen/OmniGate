@@ -59,10 +59,18 @@ npm run deploy
 | `<model>` | API Key 绑定的默认上游 → 全局默认通用上游 |
 
 ```bash
+# OpenAI 兼容接口
 curl https://your-worker.workers.dev/v1/chat/completions \
   -H "Authorization: Bearer sk-og-..." \
   -H "Content-Type: application/json" \
   -d '{"model":"wb-cn/deepseek-v4.1-flash","messages":[{"role":"user","content":"Hello"}]}'
+
+# Anthropic 兼容接口（支持 Claude Code / @anthropic-ai/sdk）
+curl https://your-worker.workers.dev/v1/messages \
+  -H "x-api-key: sk-og-..." \
+  -H "anthropic-version: 2023-06-01" \
+  -H "Content-Type: application/json" \
+  -d '{"model":"wb-cn/deepseek-v4.1-flash","max_tokens":1024,"messages":[{"role":"user","content":"Hello"}]}'
 ```
 
 ## 本地开发与测试

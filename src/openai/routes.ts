@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import type { Context } from "hono";
 import type { AppEnv, ApiKeyRow, Env, WorkBuddyRegion } from "../types";
+import { handleAnthropicCountTokens, handleAnthropicMessages } from "../anthropic/routes";
 import { recordConversation } from "../conversations";
 import { ApiError, extractBearer, readJson } from "../lib/http";
 import { keyGuardStub } from "../lib/key-guard";
@@ -44,8 +45,15 @@ function sessionKeyFromRequest(c: Context<AppEnv>): string {
 openaiRoutes.get("/", (c) =>
   c.json({
     object: "gateway",
-    message: "OmniGate OpenAI-compatible gateway. POST /v1/chat/completions with Authorization: Bearer sk-og-...",
-    endpoints: ["/v1/models", "/v1/chat/completions", "/v1/completions", "/v1/embeddings"],
+    message: "OmniGate OpenAI & Anthropic-compatible gateway.",
+    endpoints: [
+      "/v1/models",
+      "/v1/chat/completions",
+      "/v1/messages",
+      "/v1/messages/count_tokens",
+      "/v1/completions",
+      "/v1/embeddings",
+    ],
   }),
 );
 
@@ -406,6 +414,8 @@ async function handleGenericOnlyRelay(c: Context<AppEnv>, path: string): Promise
 }
 
 openaiRoutes.post("/chat/completions", handleChatCompletions);
+openaiRoutes.post("/messages", handleAnthropicMessages);
+openaiRoutes.post("/messages/count_tokens", handleAnthropicCountTokens);
 openaiRoutes.post("/completions", (c) => handleGenericOnlyRelay(c, "completions"));
 openaiRoutes.post("/embeddings", (c) => handleGenericOnlyRelay(c, "embeddings"));
 openaiRoutes.post("/:resource{.+}", (c) => handleGenericOnlyRelay(c, c.req.param("resource")));

@@ -23,6 +23,8 @@ app.use(
       "Authorization",
       "x-api-key",
       "x-admin-key",
+      "anthropic-version",
+      "anthropic-beta",
       "x-request-id",
       "x-session-id",
       "session_id",
