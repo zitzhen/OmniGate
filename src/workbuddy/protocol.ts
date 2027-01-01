@@ -289,11 +289,20 @@ export function chatHeaders(credential: WorkBuddyCredential): Record<string, str
 }
 
 export function billingHeaders(credential: WorkBuddyCredential): Record<string, string> {
+  const variant = variantForRegion(credential.region);
   const uid = realUid(credential.uid);
   const headers: Record<string, string> = {
     Authorization: `Bearer ${credential.accessToken}`,
-    Accept: "application/json",
+    Accept: "application/json, text/plain, */*",
     "Content-Type": "application/json",
+    "User-Agent": variant.loginUa,
+    Origin: variant.origin,
+    Referer: `${variant.origin}/`,
+    "X-Requested-With": "XMLHttpRequest",
+    "X-IDE-Type": "WorkBuddy",
+    "X-IDE-Name": "WorkBuddy",
+    "X-IDE-Version": variant.defaultClientVersion,
+    "X-Product": "SaaS",
   };
   if (uid !== "") headers["X-User-Id"] = uid;
   if (credential.enterpriseId !== "") {
