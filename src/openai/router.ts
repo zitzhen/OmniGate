@@ -1,5 +1,4 @@
-import type { D1Database } from "@cloudflare/workers-types";
-import type { ApiKeyRow, UpstreamRow, WorkBuddyRegion } from "../types";
+import type { ApiKeyRow, SqlDatabase, UpstreamRow, WorkBuddyRegion } from "../types";
 import { decryptText, encryptText } from "../lib/crypto";
 import { ApiError } from "../lib/http";
 import { regionForAlias, RESERVED_WORKBUDDY_ALIASES } from "../workbuddy/variants";
@@ -26,21 +25,21 @@ export function splitModelRoute(model: string): { alias: string | null; bareMode
   return { alias: model.slice(0, idx), bareModel: model.slice(idx + 1) };
 }
 
-export async function listUpstreams(db: D1Database): Promise<UpstreamRow[]> {
+export async function listUpstreams(db: SqlDatabase): Promise<UpstreamRow[]> {
   const res = await db
     .prepare("SELECT * FROM upstreams ORDER BY is_default DESC, created_at ASC")
     .all<UpstreamRow>();
   return res.results ?? [];
 }
 
-export async function upstreamByAlias(db: D1Database, alias: string): Promise<UpstreamRow | null> {
+export async function upstreamByAlias(db: SqlDatabase, alias: string): Promise<UpstreamRow | null> {
   return db
     .prepare("SELECT * FROM upstreams WHERE alias = ? AND enabled = 1")
     .bind(alias)
     .first<UpstreamRow>();
 }
 
-export async function defaultUpstream(db: D1Database): Promise<UpstreamRow | null> {
+export async function defaultUpstream(db: SqlDatabase): Promise<UpstreamRow | null> {
   const preferred = await db
     .prepare("SELECT * FROM upstreams WHERE enabled = 1 AND is_default = 1 LIMIT 1")
     .first<UpstreamRow>();
@@ -51,7 +50,7 @@ export async function defaultUpstream(db: D1Database): Promise<UpstreamRow | nul
 }
 
 export async function createUpstream(
-  db: D1Database,
+  db: SqlDatabase,
   secret: string,
   input: {
     alias: string;
@@ -108,7 +107,7 @@ export async function createUpstream(
 }
 
 export async function updateUpstream(
-  db: D1Database,
+  db: SqlDatabase,
   secret: string,
   id: string,
   patch: {
@@ -161,7 +160,7 @@ export async function updateUpstream(
   return db.prepare("SELECT * FROM upstreams WHERE id = ?").bind(id).first<UpstreamRow>();
 }
 
-export async function deleteUpstream(db: D1Database, id: string): Promise<boolean> {
+export async function deleteUpstream(db: SqlDatabase, id: string): Promise<boolean> {
   const res = await db.prepare("DELETE FROM upstreams WHERE id = ?").bind(id).run();
   return (res.meta.changes ?? 0) > 0;
 }
@@ -179,7 +178,7 @@ export async function decryptUpstreamKey(upstream: UpstreamRow, secret: string):
  * 4. Default enabled generic upstream
  */
 export async function resolveRoute(
-  db: D1Database,
+  db: SqlDatabase,
   apiKey: ApiKeyRow,
   requestedModel: string,
 ): Promise<ResolvedTarget> {

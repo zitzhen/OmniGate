@@ -1,14 +1,95 @@
-import type { D1Database, DurableObjectNamespace, Fetcher } from "@cloudflare/workers-types";
-import type { KeyGuardDO } from "./lib/key-guard";
-import type { AccountPoolDO } from "./workbuddy/pool";
+import type { AcquireSlotResult } from "./lib/key-guard-core";
+import type {
+  AcquiredAccount,
+  ImportAccountInput,
+  PublicAccountInfo,
+} from "./workbuddy/pool-core";
+import type { AccountProbeResult, UpstreamModel } from "./workbuddy/upstream";
 
 export type WorkBuddyRegion = "cn" | "global";
 
+export type SqlValue = string | number | null | ArrayBuffer;
+
+export interface SqlRunResult {
+  meta: {
+    changes?: number;
+  };
+}
+
+export interface SqlAllResult<T> {
+  results?: T[];
+}
+
+export interface SqlPreparedStatement {
+  bind(...values: unknown[]): SqlPreparedStatement;
+  first<T = unknown>(colName: string): Promise<T | null>;
+  first<T = Record<string, unknown>>(): Promise<T | null>;
+  all<T = Record<string, unknown>>(): Promise<SqlAllResult<T>>;
+  run(): Promise<SqlRunResult>;
+}
+
+export interface SqlDatabase {
+  prepare(query: string): SqlPreparedStatement;
+}
+
+export interface SyncSqlCursor<T> {
+  toArray(): T[];
+  one(): T;
+}
+
+export interface SyncSqlStorage {
+  exec<T extends Record<string, SqlValue> = Record<string, SqlValue>>(
+    query: string,
+    ...bindings: unknown[]
+  ): SyncSqlCursor<T>;
+}
+
+export interface PoolStub {
+  listAccounts(): Promise<PublicAccountInfo[]>;
+  importAccount(input: ImportAccountInput): Promise<PublicAccountInfo>;
+  removeAccount(id: string): Promise<boolean>;
+  setDisabled(id: string, disabled: boolean): Promise<PublicAccountInfo | null>;
+  availableCount(): Promise<number>;
+  acquire(sessionKey: string, excludeIds?: string[]): Promise<AcquiredAccount | null>;
+  reportSuccess(accountId: string, sessionKey?: string): Promise<void>;
+  reportFailure(accountId: string, message: string, cooldown: boolean): Promise<void>;
+  getCatalog(forceRefresh?: boolean): Promise<UpstreamModel[]>;
+  refreshCredits(
+    accountId?: string,
+    force?: boolean,
+  ): Promise<{ ok: number; failed: number; errors: string[] }>;
+  testAccount(accountId: string): Promise<AccountProbeResult>;
+  refreshDueTokens(): Promise<{ refreshed: number; failed: number }>;
+  checkinAll(): Promise<{ account: string; ok: boolean; message: string }[]>;
+}
+
+export interface KeyGuardStub {
+  acquire(maxConcurrency: number, ttlMs?: number): Promise<AcquireSlotResult>;
+  release(leaseId: string): Promise<{ active: number }>;
+  status(): Promise<{ active: number }>;
+}
+
+export type DurableId = object | string;
+
+export interface PoolNamespace {
+  idFromName(name: string): DurableId;
+  get(id: DurableId): PoolStub;
+}
+
+export interface KeyGuardNamespace {
+  idFromName(name: string): DurableId;
+  get(id: DurableId): KeyGuardStub;
+}
+
+export interface AssetFetcher {
+  fetch(request: never): Promise<unknown>;
+}
+
 export interface Env {
-  DB: D1Database;
-  POOL: DurableObjectNamespace<AccountPoolDO>;
-  KEY_GUARD: DurableObjectNamespace<KeyGuardDO>;
-  ASSETS?: Fetcher;
+  DB: SqlDatabase;
+  POOL: PoolNamespace;
+  KEY_GUARD: KeyGuardNamespace;
+  ASSETS?: AssetFetcher;
   ADMIN_KEY: string;
   SECRET: string;
   LOG_CONVERSATIONS?: string;

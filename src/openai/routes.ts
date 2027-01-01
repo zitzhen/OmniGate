@@ -4,7 +4,7 @@ import type { AppEnv, ApiKeyRow, Env, WorkBuddyRegion } from "../types";
 import { handleAnthropicCountTokens, handleAnthropicMessages } from "../anthropic/routes";
 import { recordConversation } from "../conversations";
 import { ApiError, extractBearer, readJson } from "../lib/http";
-import { keyGuardStub } from "../lib/key-guard";
+import { keyGuardStub } from "../lib/key-guard-core";
 import {
   assertKeyQuota,
   authenticateApiKey,

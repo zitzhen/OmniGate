@@ -1,5 +1,4 @@
-import type { D1Database } from "@cloudflare/workers-types";
-import type { ConversationRow, Env } from "./types";
+import type { ConversationRow, Env, SqlDatabase } from "./types";
 import { decryptText, encryptText } from "./lib/crypto";
 import { getRuntimeSettings } from "./lib/settings";
 
@@ -114,7 +113,7 @@ function computeCacheHitRate(promptTokens: number, cachedTokens: number): number
 }
 
 export async function listConversations(
-  db: D1Database,
+  db: SqlDatabase,
   query: ConversationListQuery = {},
 ): Promise<{ items: ConversationSummary[]; total: number }> {
   const limit = Math.max(1, Math.min(100, query.limit ?? 50));
@@ -231,12 +230,12 @@ export async function getConversationDetail(
   };
 }
 
-export async function deleteConversation(db: D1Database, id: string): Promise<boolean> {
+export async function deleteConversation(db: SqlDatabase, id: string): Promise<boolean> {
   const res = await db.prepare("DELETE FROM conversations WHERE id = ?").bind(id).run();
   return (res.meta.changes ?? 0) > 0;
 }
 
-export async function deleteConversationsBefore(db: D1Database, cutoffIso: string): Promise<number> {
+export async function deleteConversationsBefore(db: SqlDatabase, cutoffIso: string): Promise<number> {
   const res = await db
     .prepare("DELETE FROM conversations WHERE created_at < ?")
     .bind(cutoffIso)
@@ -244,7 +243,7 @@ export async function deleteConversationsBefore(db: D1Database, cutoffIso: strin
   return res.meta.changes ?? 0;
 }
 
-export async function deleteAllConversations(db: D1Database): Promise<number> {
+export async function deleteAllConversations(db: SqlDatabase): Promise<number> {
   const res = await db.prepare("DELETE FROM conversations").run();
   return res.meta.changes ?? 0;
 }
@@ -294,7 +293,7 @@ function buildBucketStats(row: {
   };
 }
 
-export async function getConversationStats(db: D1Database): Promise<{
+export async function getConversationStats(db: SqlDatabase): Promise<{
   today: TokenBucketStats;
   last7Days: (TokenBucketStats & { day: string })[];
   total: TokenBucketStats;

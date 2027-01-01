@@ -3,7 +3,7 @@ import type { ContentfulStatusCode } from "hono/utils/http-status";
 import type { ApiKeyRow, AppEnv, Env, WorkBuddyRegion } from "../types";
 import { recordConversation } from "../conversations";
 import { ApiError, readJson } from "../lib/http";
-import { keyGuardStub } from "../lib/key-guard";
+import { keyGuardStub } from "../lib/key-guard-core";
 import {
   assertKeyQuota,
   computeCreditCost,
