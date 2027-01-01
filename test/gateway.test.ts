@@ -1,0 +1,310 @@
+import { env, fetchMock, SELF } from "cloudflare:test";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { adminFetch, apiFetch, resetDb } from "./helpers";
+
+beforeEach(async () => {
+  await resetDb();
+  // Clean DO accounts between tests
+  for (const region of ["cn", "global"] as const) {
+    const stub = env.POOL.get(env.POOL.idFromName(region));
+    for (const acc of await stub.listAccounts()) {
+      await stub.removeAccount(acc.id);
+    }
+  }
+  fetchMock.activate();
+  fetchMock.disableNetConnect();
+});
+
+afterEach(() => {
+  fetchMock.deactivate();
+});
+
+async function mintKey(name = "test-key", upstreamAlias: string | null = null): Promise<string> {
+  const res = await adminFetch("/keys", {
+    method: "POST",
+    body: JSON.stringify({ name, upstream_alias: upstreamAlias }),
+  });
+  expect(res.status).toBe(201);
+  const data = (await res.json()) as { plaintext: string };
+  return data.plaintext;
+}
+
+describe("Admin auth, API keys, and generic OpenAI proxy", () => {
+  it("rejects unauthorized admin requests and invalid API keys", async () => {
+    const r1 = await SELF.fetch("https://omnigate.test/admin/api/ping");
+    expect(r1.status).toBe(401);
+
+    const r2 = await apiFetch("/models", "sk-og-invalid");
+    expect(r2.status).toBe(401);
+  });
+
+  it("routes generic OpenAI upstream and logs encrypted conversation in D1", async () => {
+    const upRes = await adminFetch("/upstreams", {
+      method: "POST",
+      body: JSON.stringify({
+        alias: "demo",
+        base_url: "https://mock-openai.example",
+        api_key: "sk-upstream-secret",
+        is_default: true,
+      }),
+    });
+    expect(upRes.status).toBe(201);
+
+    const key = await mintKey("generic-client");
+
+    fetchMock
+      .get("https://mock-openai.example")
+      .intercept({ path: "/v1/chat/completions", method: "POST" })
+      .reply(
+        200,
+        JSON.stringify({
+          id: "chatcmpl-gen",
+          object: "chat.completion",
+          created: 1700000000,
+          model: "gpt-4o-mini",
+          choices: [{ index: 0, message: { role: "assistant", content: "Hi from mock!" }, finish_reason: "stop" }],
+          usage: { prompt_tokens: 10, completion_tokens: 4, total_tokens: 14 },
+        }),
+        { headers: { "content-type": "application/json" } },
+      );
+
+    const chatRes = await apiFetch("/chat/completions", key, {
+      method: "POST",
+      body: JSON.stringify({
+        model: "demo/gpt-4o-mini",
+        messages: [{ role: "user", content: "Secret user prompt" }],
+      }),
+    });
+    expect(chatRes.status).toBe(200);
+    const body = (await chatRes.json()) as { choices: { message: { content: string } }[] };
+    expect(body.choices[0]?.message.content).toBe("Hi from mock!");
+
+    // Give ctx.waitUntil a moment to flush the encrypted D1 write
+    await new Promise((r) => setTimeout(r, 50));
+
+    // Verify D1 stores encrypted blob (not plaintext) and admin API decrypts it
+    const rawRow = await env.DB.prepare("SELECT id, request_enc, response_enc FROM conversations LIMIT 1").first<{
+      id: string;
+      request_enc: string;
+      response_enc: string;
+    }>();
+    expect(rawRow).toBeTruthy();
+    expect(rawRow!.request_enc.startsWith("v1:")).toBe(true);
+    expect(rawRow!.request_enc).not.toContain("Secret user prompt");
+
+    const detailRes = await adminFetch(`/conversations/${rawRow!.id}`);
+    expect(detailRes.status).toBe(200);
+    const detail = (await detailRes.json()) as {
+      conversation: { request: { messages: { content: string }[] }; prompt_tokens: number };
+    };
+    expect(detail.conversation.request.messages[0]?.content).toBe("Secret user prompt");
+    expect(detail.conversation.prompt_tokens).toBe(10);
+
+    // Manual single delete works
+    const delRes = await adminFetch(`/conversations/${rawRow!.id}`, { method: "DELETE" });
+    expect(delRes.status).toBe(200);
+    const afterList = (await (await adminFetch("/conversations")).json()) as { total: number };
+    expect(afterList.total).toBe(0);
+  });
+
+  it("toggles 30-day retention switch via settings API", async () => {
+    const get1 = (await (await adminFetch("/settings")).json()) as {
+      settings: { logRetentionEnabled: boolean; logRetentionDays: number };
+    };
+    expect(get1.settings.logRetentionEnabled).toBe(true);
+    expect(get1.settings.logRetentionDays).toBe(30);
+
+    const patch = (await (
+      await adminFetch("/settings", {
+        method: "PATCH",
+        body: JSON.stringify({ logRetentionEnabled: false, logRetentionDays: 60 }),
+      })
+    ).json()) as { settings: { logRetentionEnabled: boolean; logRetentionDays: number } };
+    expect(patch.settings.logRetentionEnabled).toBe(false);
+    expect(patch.settings.logRetentionDays).toBe(60);
+  });
+});
+
+describe("WorkBuddy multi-account failover, session affinity, and stream:false aggregation", () => {
+  it("fails over from account 1 (402 hard_credit) to account 2 and aggregates stream:false", async () => {
+    await adminFetch("/workbuddy/cn/accounts", {
+      method: "POST",
+      body: JSON.stringify({ accessToken: "tok-1", uid: "u1", nickname: "acc1" }),
+    });
+    await adminFetch("/workbuddy/cn/accounts", {
+      method: "POST",
+      body: JSON.stringify({ accessToken: "tok-2", uid: "u2", nickname: "acc2" }),
+    });
+
+    const key = await mintKey("wb-client", "wb-cn");
+
+    // Account 1 fails with 402 hard_credit
+    fetchMock
+      .get("https://copilot.tencent.com")
+      .intercept({
+        path: "/v2/chat/completions",
+        method: "POST",
+        headers: { authorization: "Bearer tok-1" },
+      })
+      .reply(402, JSON.stringify({ msg: "积分不足" }), {
+        headers: { "content-type": "application/json" },
+      });
+
+    // Account 2 succeeds with SSE
+    fetchMock
+      .get("https://copilot.tencent.com")
+      .intercept({
+        path: "/v2/chat/completions",
+        method: "POST",
+        headers: { authorization: "Bearer tok-2" },
+      })
+      .reply(
+        200,
+        [
+          'data: {"id":"wb-1","model":"deepseek-v4.1-flash","choices":[{"index":0,"delta":{"content":"Recovered!"}}]}\n\n',
+          'data: {"id":"wb-1","model":"deepseek-v4.1-flash","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":2}}\n\n',
+          "data: [DONE]\n\n",
+        ].join(""),
+        { headers: { "content-type": "text/event-stream; charset=utf-8" } },
+      );
+
+    // Non-streaming request should succeed via failover AND return standard JSON
+    const res = await apiFetch("/chat/completions", key, {
+      method: "POST",
+      headers: { "x-session-id": "sess-alpha" },
+      body: JSON.stringify({
+        model: "deepseek-v4.1-flash",
+        stream: false,
+        messages: [{ role: "user", content: "ping" }],
+      }),
+    });
+    expect(res.status).toBe(200);
+    const json = (await res.json()) as {
+      object: string;
+      choices: { message: { content: string } }[];
+    };
+    expect(json.object).toBe("chat.completion");
+    expect(json.choices[0]?.message.content).toBe("Recovered!");
+
+    // Account 1 should now be cooling down in DO
+    const listRes = (await (await adminFetch("/workbuddy/cn/accounts")).json()) as {
+      accounts: { id: string; cooling: boolean; failStreak: number }[];
+    };
+    const acc1 = listRes.accounts.find((a) => a.id === "u1:");
+    const acc2 = listRes.accounts.find((a) => a.id === "u2:");
+    expect(acc1?.cooling).toBe(true);
+    expect(acc1?.failStreak).toBe(1);
+    expect(acc2?.cooling).toBe(false);
+  });
+
+  it("supports browser device-flow login and auto-imports account into DO", async () => {
+    fetchMock
+      .get("https://copilot.tencent.com")
+      .intercept({ path: "/v2/plugin/auth/state?platform=CLI", method: "POST" })
+      .reply(
+        200,
+        JSON.stringify({
+          code: 0,
+          data: { state: "st-123", authUrl: "https://www.codebuddy.cn/auth?state=st-123" },
+        }),
+      );
+
+    const startRes = await adminFetch("/workbuddy/cn/login", { method: "POST" });
+    expect(startRes.status).toBe(200);
+    const started = (await startRes.json()) as { state: string; authUrl: string };
+    expect(started.state).toBe("st-123");
+
+    fetchMock
+      .get("https://copilot.tencent.com")
+      .intercept({ path: "/v2/plugin/auth/token?state=st-123", method: "GET" })
+      .reply(
+        200,
+        JSON.stringify({
+          code: 0,
+          data: { accessToken: "live-access-tok", refreshToken: "live-refresh-tok", domain: "codebuddy.cn" },
+        }),
+      );
+
+    fetchMock
+      .get("https://copilot.tencent.com")
+      .intercept({ path: "/v2/plugin/login/account?state=st-123", method: "GET" })
+      .reply(200, JSON.stringify({ code: 0, data: { nickname: "Alice" } }));
+
+    const pollRes = await adminFetch("/workbuddy/cn/login/st-123");
+    expect(pollRes.status).toBe(200);
+    const polled = (await pollRes.json()) as { status: string; account: { nickname: string } };
+    expect(polled.status).toBe("ok");
+    expect(polled.account.nickname).toBe("Alice");
+  });
+
+  it("retries intercepted in place without cooling down and preserves session affinity", async () => {
+    await adminFetch("/workbuddy/cn/accounts", {
+      method: "POST",
+      body: JSON.stringify({ accessToken: "tok-sticky-1", uid: "s1" }),
+    });
+    await adminFetch("/workbuddy/cn/accounts", {
+      method: "POST",
+      body: JSON.stringify({ accessToken: "tok-sticky-2", uid: "s2" }),
+    });
+    const key = await mintKey("wb-sticky", "wb-cn");
+
+    // First attempt returns intercepted (400), retry on SAME account succeeds
+    fetchMock
+      .get("https://copilot.tencent.com")
+      .intercept({
+        path: "/v2/chat/completions",
+        method: "POST",
+        headers: { authorization: "Bearer tok-sticky-1" },
+      })
+      .reply(400, JSON.stringify({ displayMsg: { zh: "请求被拦截，请重新发送" } }), {
+        headers: { "content-type": "application/json" },
+      });
+
+    fetchMock
+      .get("https://copilot.tencent.com")
+      .intercept({
+        path: "/v2/chat/completions",
+        method: "POST",
+        headers: { authorization: "Bearer tok-sticky-1" },
+      })
+      .reply(
+        200,
+        'data: {"id":"r1","model":"m","choices":[{"index":0,"delta":{"content":"ok1"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+        { headers: { "content-type": "text/event-stream; charset=utf-8" } },
+      );
+
+    // Second request with same x-session-id MUST stick to tok-sticky-1 (not rotate to tok-sticky-2)
+    fetchMock
+      .get("https://copilot.tencent.com")
+      .intercept({
+        path: "/v2/chat/completions",
+        method: "POST",
+        headers: { authorization: "Bearer tok-sticky-1" },
+      })
+      .reply(
+        200,
+        'data: {"id":"r2","model":"m","choices":[{"index":0,"delta":{"content":"ok2"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+        { headers: { "content-type": "text/event-stream; charset=utf-8" } },
+      );
+
+    const r1 = await apiFetch("/chat/completions", key, {
+      method: "POST",
+      headers: { "x-session-id": "sticky-session-1" },
+      body: JSON.stringify({ model: "m", stream: false, messages: [{ role: "user", content: "1" }] }),
+    });
+    expect(r1.status).toBe(200);
+
+    const r2 = await apiFetch("/chat/completions", key, {
+      method: "POST",
+      headers: { "x-session-id": "sticky-session-1" },
+      body: JSON.stringify({ model: "m", stream: false, messages: [{ role: "user", content: "2" }] }),
+    });
+    expect(r2.status).toBe(200);
+
+    // Account s1 must NOT be cooling down after intercepted
+    const listRes = (await (await adminFetch("/workbuddy/cn/accounts")).json()) as {
+      accounts: { id: string; cooling: boolean }[];
+    };
+    expect(listRes.accounts.find((a) => a.id === "s1:")?.cooling).toBe(false);
+  });
+});
