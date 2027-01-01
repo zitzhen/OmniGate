@@ -573,15 +573,80 @@
     }
   });
 
+  let activeConvId = null;
+  let activeConvHtml = "";
+
+  async function fetchApertureHtml(id) {
+    const theme = $("modal-theme").value || "dark";
+    const redact = $("modal-redact").checked ? "true" : "false";
+    const res = await fetch(
+      `/admin/api/conversations/${encodeURIComponent(id)}/render?theme=${encodeURIComponent(theme)}&redact=${redact}`,
+      { headers: { Authorization: `Bearer ${adminKey}` } },
+    );
+    if (res.status === 401) {
+      logout();
+      throw new Error("ADMIN_KEY 无效或已失效");
+    }
+    if (!res.ok) throw new Error(`Aperture 渲染失败 (HTTP ${res.status})`);
+    return res.text();
+  }
+
+  function setModalMode(mode) {
+    const isAperture = mode === "aperture";
+    $("modal-aperture-wrap").classList.toggle("hidden", !isAperture);
+    $("modal-raw-wrap").classList.toggle("hidden", isAperture);
+    $("modal-mode-aperture").classList.toggle("primary", isAperture);
+    $("modal-mode-raw").classList.toggle("primary", !isAperture);
+    $("modal-title").textContent = isAperture ? "对话详情（Aperture 视图）" : "对话详情（原始 JSON）";
+  }
+
+  async function refreshApertureView() {
+    if (!activeConvId) return;
+    try {
+      activeConvHtml = await fetchApertureHtml(activeConvId);
+      $("modal-aperture-frame").srcdoc = activeConvHtml;
+    } catch (err) {
+      toast(err.message);
+    }
+  }
+
+  $("modal-mode-aperture").addEventListener("click", () => setModalMode("aperture"));
+  $("modal-mode-raw").addEventListener("click", () => setModalMode("raw"));
+  $("modal-theme").addEventListener("change", refreshApertureView);
+  $("modal-redact").addEventListener("change", refreshApertureView);
+  $("modal-export-html").addEventListener("click", async () => {
+    if (!activeConvId) return;
+    try {
+      const html = activeConvHtml || (await fetchApertureHtml(activeConvId));
+      const blob = new Blob([html], { type: "text/html;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `omnigate-${activeConvId.slice(0, 8)}.html`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      toast(err.message);
+    }
+  });
+
   $("conv-list").addEventListener("click", async (e) => {
     const view = e.target.closest("[data-conv-view]");
     if (view) {
+      const id = view.dataset.convView;
+      activeConvId = id;
+      activeConvHtml = "";
       try {
-        const r = await api(`/conversations/${view.dataset.convView}`);
+        const [r, html] = await Promise.all([api(`/conversations/${id}`), fetchApertureHtml(id)]);
         const c = r.conversation;
+        activeConvHtml = html;
         $("modal-meta").textContent = `${c.created_at} · ${c.upstream} · ${c.model} · HTTP ${c.status} · ${c.duration_ms}ms${c.truncated ? " · [已截断]" : ""}`;
         $("modal-req").textContent = JSON.stringify(c.request, null, 2);
         $("modal-res").textContent = JSON.stringify(c.response, null, 2);
+        $("modal-aperture-frame").srcdoc = html;
+        setModalMode("aperture");
         $("modal-backdrop").classList.remove("hidden");
       } catch (err) {
         toast(err.message);
@@ -601,9 +666,19 @@
     }
   });
 
-  $("modal-close").addEventListener("click", () => $("modal-backdrop").classList.add("hidden"));
+  $("modal-close").addEventListener("click", () => {
+    $("modal-backdrop").classList.add("hidden");
+    $("modal-aperture-frame").srcdoc = "";
+    activeConvId = null;
+    activeConvHtml = "";
+  });
   $("modal-backdrop").addEventListener("click", (e) => {
-    if (e.target === $("modal-backdrop")) $("modal-backdrop").classList.add("hidden");
+    if (e.target === $("modal-backdrop")) {
+      $("modal-backdrop").classList.add("hidden");
+      $("modal-aperture-frame").srcdoc = "";
+      activeConvId = null;
+      activeConvHtml = "";
+    }
   });
 
   // Boot

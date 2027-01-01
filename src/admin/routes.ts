@@ -1,5 +1,6 @@
 import { Hono } from "hono";
 import type { AppEnv, WorkBuddyRegion } from "../types";
+import { normalizeApertureTheme, renderConversationHtml } from "../aperture";
 import {
   deleteAllConversations,
   deleteConversation,
@@ -362,6 +363,23 @@ adminRoutes.get("/conversations/:id", async (c) => {
   const detail = await getConversationDetail(c.env, c.req.param("id"));
   if (!detail) throw new ApiError(404, "Conversation not found");
   return c.json({ ok: true, conversation: detail });
+});
+
+adminRoutes.get("/conversations/:id/render", async (c) => {
+  const detail = await getConversationDetail(c.env, c.req.param("id"));
+  if (!detail) throw new ApiError(404, "Conversation not found");
+  const theme = normalizeApertureTheme(c.req.query("theme"));
+  const redact = c.req.query("redact") !== "false";
+  const expandSystem = c.req.query("expandSystem") === "true";
+  const html = renderConversationHtml(detail, { theme, redact, expandSystem });
+  const headers = new Headers({
+    "content-type": "text/html; charset=utf-8",
+    "cache-control": "no-store",
+  });
+  if (c.req.query("download") === "1") {
+    headers.set("content-disposition", `attachment; filename="omnigate-${detail.id.slice(0, 8)}.html"`);
+  }
+  return new Response(html, { status: 200, headers });
 });
 
 adminRoutes.delete("/conversations/:id", async (c) => {
