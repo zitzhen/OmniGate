@@ -1,18 +1,47 @@
 # OmniGate
 
-轻量、自托管在 **Cloudflare Workers** 上的 OpenAI 兼容反向代理网关，同时支持：
+轻量、支持 **Cloudflare Workers** 与 **Docker 自部署** 的 OpenAI / Anthropic 兼容反向代理网关，同时支持：
 
 - **通用 OpenAI 兼容上游转发**（OpenAI / DeepSeek / OpenRouter / 任意 `/v1` 端点）
 - **WorkBuddy 私有协议反向代理**（国内版 `wb-cn` + 国际版 `wb-ai`），协议细节参考移植自 [dsh-hyperworkbuddy](https://github.com/ChaYeWuu/dsh-hyperworkbuddy)（MIT）
-- **Durable Objects（SQLite）多账号池**：会话亲和（保住 prompt cache）、失败自动换号、指数退避冷却、瞬时风控原地重试、Token 自动续期、模型目录缓存
+- **多账号池（Cloudflare Durable Objects SQLite / Docker 本地 SQLite）**：会话亲和（保住 prompt cache）、失败自动换号、指数退避冷却、瞬时风控原地重试、Token 自动续期、模型目录缓存
 - **完整流式与非流式兼容**：`stream: true` SSE 透传；`stream: false` 自动将上游 SSE 聚合为标准 `chat.completion` JSON
-- **D1 加密对话记录**：使用 `SECRET`（AES-256-GCM）加密存储对话，支持 30 天自动清理开关、自定义保留天数、以及管理员手动单条/全量删除
-- **单管理员精简面板**：`ADMIN_KEY` 保护的管理 API + 无构建单页控制台（账号链接登录/Token 导入、API Key、通用上游、对话查看）
+- **加密对话记录（D1 / SQLite）**：使用 `SECRET`（AES-256-GCM）加密存储对话，支持 30 天自动清理开关、自定义保留天数、Aperture 图形化阅读与导出、以及管理员手动单条/全量删除
+- **单管理员精简面板**：`ADMIN_KEY` 保护的管理 API + 无构建单页控制台（账号链接登录/Token 导入、API Key 配额/并发/积分控制、通用上游、对话查看）
 
 > [!WARNING]
-> WorkBuddy 私有接口为非官方协议，存在上游规则漂移及账号风控封禁风险；Cloudflare Workers 出口为数据中心 IP，比本地家宽更易触发拦截。请仅使用自己的测试账号并遵守上游服务条款。
+> WorkBuddy 私有接口为非官方协议，存在上游规则漂移及账号风控封禁风险；Cloudflare Workers 出口为数据中心 IP，比本地家宽更易触发拦截。如对出口 IP 敏感，推荐采用下方 **Docker 自部署** 并结合本地网络或代理使用。请仅使用自己的测试账号并遵守上游服务条款。
 
-## 快速部署
+## 快速部署（方式一：Docker 自部署）
+
+基于 **Node.js 24 LTS**（内置 `node:sqlite` 与原生 `HTTP_PROXY`/`HTTPS_PROXY` 支持），适合单容器自托管。
+
+### 1. 配置环境变量与数据目录
+
+```bash
+cp .env.example .env
+mkdir -p data
+```
+
+编辑 `.env`，设置 `ADMIN_KEY` 与 `SECRET`（建议用 `openssl rand -hex 32` 生成）。如需经代理访问上游，取消注释并配置 `HTTP_PROXY` / `HTTPS_PROXY`。若宿主机当前用户 UID 不是 `1000`，可执行 `chown -R 1000:1000 data` 以匹配容器内 `node` 用户权限。
+
+### 2. 构建并启动
+
+```bash
+docker compose up -d --build
+```
+
+启动后会自动在 `./data` 目录初始化并迁移 3 个 WAL 模式 SQLite 数据库：
+- `./data/omnigate.db`：API Key、通用上游、加密对话记录与设置
+- `./data/pool-cn.db`：WorkBuddy 国内版账号池与会话亲和
+- `./data/pool-global.db`：WorkBuddy 国际版账号池与会话亲和
+
+访问 `http://localhost:8787` 输入 `ADMIN_KEY` 登录管理面板；备份数据只需备份 `./data` 目录和 `.env` 中的 `SECRET`。
+
+> [!NOTE]
+> Docker 自部署版本基于本地 SQLite 与内存并发租约，适用于单容器单实例部署。
+
+## 快速部署（方式二：Cloudflare Workers）
 
 ### 1. 安装依赖
 
@@ -76,10 +105,19 @@ curl https://your-worker.workers.dev/v1/messages \
 ## 本地开发与测试
 
 ```bash
+# Cloudflare Workers 本地开发与测试
 npm run db:migrate:local
 npm run dev
-npm run typecheck
 npm test
+
+# Node.js 24 本地构建、运行与测试
+npm run build:node
+SECRET=dev-secret ADMIN_KEY=dev-admin npm run start:node
+npm run test:node
+
+# 全量类型检查与双目标测试
+npm run typecheck
+npm run test:all
 ```
 
 ## 许可证

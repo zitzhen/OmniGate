@@ -1,6 +1,6 @@
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import type { Env, WorkBuddyRegion } from "../types";
-import type { AcquiredAccount } from "./pool";
+import type { AcquiredAccount } from "./pool-core";
 import type { UpstreamErrorKind } from "./protocol";
 import { chatCompletions } from "./upstream";
 

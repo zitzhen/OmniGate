@@ -11,7 +11,7 @@ import {
   pruneExpiredConversations,
 } from "../conversations";
 import { ApiError, constantTimeEquals, extractBearer, readJson } from "../lib/http";
-import { keyGuardStub } from "../lib/key-guard";
+import { keyGuardStub } from "../lib/key-guard-core";
 import {
   adjustApiKeyUsage,
   createApiKey,

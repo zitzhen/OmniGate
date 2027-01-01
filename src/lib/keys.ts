@@ -1,5 +1,4 @@
-import type { D1Database } from "@cloudflare/workers-types";
-import type { ApiKeyRow } from "../types";
+import type { ApiKeyRow, SqlDatabase } from "../types";
 import { randomToken, sha256Hex } from "./crypto";
 import { ApiError } from "./http";
 
@@ -53,7 +52,7 @@ export async function hashApiKey(rawKey: string): Promise<string> {
 }
 
 export async function createApiKey(
-  db: D1Database,
+  db: SqlDatabase,
   input: {
     name: string;
     upstreamAlias?: string | null;
@@ -127,7 +126,7 @@ export async function createApiKey(
   };
 }
 
-export async function authenticateApiKey(db: D1Database, rawKey: string | null): Promise<ApiKeyRow> {
+export async function authenticateApiKey(db: SqlDatabase, rawKey: string | null): Promise<ApiKeyRow> {
   if (!rawKey) {
     throw new ApiError(
       401,
@@ -216,7 +215,7 @@ export function computeCreditCost(input: {
   return Math.round(raw * 1_000_000) / 1_000_000;
 }
 
-export async function markKeyUsed(db: D1Database, keyId: string): Promise<void> {
+export async function markKeyUsed(db: SqlDatabase, keyId: string): Promise<void> {
   await db
     .prepare("UPDATE api_keys SET last_used_at = ? WHERE id = ?")
     .bind(new Date().toISOString(), keyId)
@@ -224,7 +223,7 @@ export async function markKeyUsed(db: D1Database, keyId: string): Promise<void> 
 }
 
 export async function recordKeyUsage(
-  db: D1Database,
+  db: SqlDatabase,
   keyId: string,
   delta: { tokens: number; credits: number },
 ): Promise<void> {
@@ -248,7 +247,7 @@ export async function recordKeyUsage(
 }
 
 export async function updateApiKeyLimits(
-  db: D1Database,
+  db: SqlDatabase,
   id: string,
   patch: ApiKeyLimitsPatch,
 ): Promise<ApiKeyRow | null> {
@@ -300,7 +299,7 @@ export async function updateApiKeyLimits(
 }
 
 export async function adjustApiKeyUsage(
-  db: D1Database,
+  db: SqlDatabase,
   id: string,
   action: {
     resetTokens?: boolean;
@@ -335,14 +334,14 @@ export async function adjustApiKeyUsage(
   return db.prepare("SELECT * FROM api_keys WHERE id = ?").bind(id).first<ApiKeyRow>();
 }
 
-export async function listApiKeys(db: D1Database): Promise<ApiKeyRow[]> {
+export async function listApiKeys(db: SqlDatabase): Promise<ApiKeyRow[]> {
   const result = await db
     .prepare("SELECT * FROM api_keys ORDER BY created_at DESC")
     .all<ApiKeyRow>();
   return result.results ?? [];
 }
 
-export async function revokeApiKey(db: D1Database, id: string): Promise<boolean> {
+export async function revokeApiKey(db: SqlDatabase, id: string): Promise<boolean> {
   const res = await db
     .prepare("UPDATE api_keys SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL")
     .bind(new Date().toISOString(), id)
@@ -350,7 +349,7 @@ export async function revokeApiKey(db: D1Database, id: string): Promise<boolean>
   return (res.meta.changes ?? 0) > 0;
 }
 
-export async function deleteApiKey(db: D1Database, id: string): Promise<boolean> {
+export async function deleteApiKey(db: SqlDatabase, id: string): Promise<boolean> {
   const res = await db.prepare("DELETE FROM api_keys WHERE id = ?").bind(id).run();
   return (res.meta.changes ?? 0) > 0;
 }

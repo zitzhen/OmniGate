@@ -1,5 +1,4 @@
-import type { D1Database } from "@cloudflare/workers-types";
-import type { Env } from "../types";
+import type { Env, SqlDatabase } from "../types";
 
 export interface RuntimeSettings {
   logConversations: boolean;
@@ -21,7 +20,7 @@ function parsePositiveInt(raw: string | undefined, fallback: number): number {
   return Number.isFinite(n) && n >= 1 ? Math.floor(n) : fallback;
 }
 
-export async function getRuntimeSettings(db: D1Database, env: Env): Promise<RuntimeSettings> {
+export async function getRuntimeSettings(db: SqlDatabase, env: Env): Promise<RuntimeSettings> {
   const rows = await db.prepare("SELECT key, value FROM settings").all<{ key: string; value: string }>();
   const map = new Map<string, string>();
   for (const row of rows.results ?? []) {
@@ -36,7 +35,7 @@ export async function getRuntimeSettings(db: D1Database, env: Env): Promise<Runt
 }
 
 export async function updateRuntimeSettings(
-  db: D1Database,
+  db: SqlDatabase,
   env: Env,
   patch: Partial<RuntimeSettings>,
 ): Promise<RuntimeSettings> {
