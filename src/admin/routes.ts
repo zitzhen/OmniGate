@@ -1,5 +1,5 @@
 import { Hono } from "hono";
-import type { AppEnv, WorkBuddyRegion } from "../types";
+import type { AppEnv, TraeEdition, WorkBuddyRegion } from "../types";
 import { normalizeApertureTheme, renderConversationHtml } from "../aperture";
 import {
   deleteAllConversations,
@@ -24,6 +24,7 @@ import {
 } from "../lib/keys";
 import { getRuntimeSettings, updateRuntimeSettings } from "../lib/settings";
 import { createUpstream, deleteUpstream, listUpstreams, updateUpstream } from "../openai/router";
+import { traePoolStub } from "../trae/dispatch";
 import { poolStub } from "../workbuddy/dispatch";
 import { normalizeEpoch } from "../workbuddy/protocol";
 import { pollLogin, startLogin } from "../workbuddy/upstream";
@@ -46,6 +47,11 @@ adminRoutes.use("*", async (c, next) => {
 function parseRegion(raw: string): WorkBuddyRegion {
   if (raw === "cn" || raw === "global") return raw;
   throw new ApiError(400, "Region must be 'cn' or 'global'");
+}
+
+function parseTraeEdition(raw: string): TraeEdition {
+  if (raw === "cn") return raw;
+  throw new ApiError(400, "Trae edition must be 'cn'");
 }
 
 adminRoutes.get("/ping", (c) => c.json({ ok: true }));
@@ -79,10 +85,11 @@ adminRoutes.patch("/settings", async (c) => {
 });
 
 adminRoutes.get("/stats", async (c) => {
-  const [convStats, cnAccounts, aiAccounts, keys, upstreams, settings] = await Promise.all([
+  const [convStats, cnAccounts, aiAccounts, traeAccounts, keys, upstreams, settings] = await Promise.all([
     getConversationStats(c.env.DB),
     poolStub(c.env, "cn").listAccounts(),
     poolStub(c.env, "global").listAccounts(),
+    traePoolStub(c.env, "cn").listAccounts(),
     listApiKeys(c.env.DB),
     listUpstreams(c.env.DB),
     getRuntimeSettings(c.env.DB, c.env),
@@ -95,6 +102,8 @@ adminRoutes.get("/stats", async (c) => {
       cnActive: cnAccounts.filter((a) => !a.disabled && !a.cooling).length,
       aiAccounts: aiAccounts.length,
       aiActive: aiAccounts.filter((a) => !a.disabled && !a.cooling).length,
+      traeAccounts: traeAccounts.length,
+      traeActive: traeAccounts.filter((a) => !a.disabled && !a.cooling).length,
       apiKeys: keys.filter((k) => !k.revoked_at).length,
       upstreams: upstreams.filter((u) => u.enabled === 1).length,
     },
@@ -407,6 +416,74 @@ adminRoutes.get("/workbuddy/:region/login/:state", async (c) => {
   });
   await c.env.DB.prepare("DELETE FROM workbuddy_logins WHERE state = ?").bind(state).run();
   return c.json({ ok: true, status: "ok", account });
+});
+
+// ---------------------------------------------------------------------------
+// Trae CN Accounts
+// ---------------------------------------------------------------------------
+
+adminRoutes.get("/trae/:edition/accounts", async (c) => {
+  const edition = parseTraeEdition(c.req.param("edition"));
+  const accounts = await traePoolStub(c.env, edition).listAccounts();
+  return c.json({ ok: true, edition, accounts });
+});
+
+adminRoutes.post("/trae/:edition/accounts", async (c) => {
+  const edition = parseTraeEdition(c.req.param("edition"));
+  const body = await readJson<Record<string, unknown>>(c);
+  const credential = typeof body["credential"] === "string" ? body["credential"].trim() : "";
+  if (!credential) {
+    throw new ApiError(400, "Field `credential` is required");
+  }
+
+  try {
+    const account = await traePoolStub(c.env, edition).importAccount({
+      edition,
+      credential,
+      nickname: typeof body["nickname"] === "string" ? body["nickname"] : undefined,
+    });
+    return c.json({ ok: true, account }, 201);
+  } catch (error: unknown) {
+    const msg = error instanceof Error ? error.message : String(error);
+    throw new ApiError(400, `Failed to import Trae credential: ${msg}`);
+  }
+});
+
+adminRoutes.patch("/trae/:edition/accounts/:id", async (c) => {
+  const edition = parseTraeEdition(c.req.param("edition"));
+  const id = decodeURIComponent(c.req.param("id"));
+  const body = await readJson<Record<string, unknown>>(c);
+  if (typeof body["disabled"] !== "boolean") {
+    throw new ApiError(400, "Field `disabled` (boolean) is required");
+  }
+  const updated = await traePoolStub(c.env, edition).setDisabled(id, body["disabled"]);
+  if (!updated) throw new ApiError(404, "Account not found");
+  return c.json({ ok: true, account: updated });
+});
+
+adminRoutes.delete("/trae/:edition/accounts/:id", async (c) => {
+  const edition = parseTraeEdition(c.req.param("edition"));
+  const id = decodeURIComponent(c.req.param("id"));
+  const ok = await traePoolStub(c.env, edition).removeAccount(id);
+  if (!ok) throw new ApiError(404, "Account not found");
+  return c.json({ ok: true });
+});
+
+adminRoutes.post("/trae/:edition/accounts/:id/test", async (c) => {
+  const edition = parseTraeEdition(c.req.param("edition"));
+  const id = decodeURIComponent(c.req.param("id"));
+  const result = await traePoolStub(c.env, edition).testAccount(id);
+  return c.json({ ok: result.ok, result });
+});
+
+adminRoutes.post("/trae/:edition/refresh", async (c) => {
+  const edition = parseTraeEdition(c.req.param("edition"));
+  const stub = traePoolStub(c.env, edition);
+  const [models, credits] = await Promise.all([
+    stub.getCatalog(true),
+    stub.refreshCredits(undefined, true),
+  ]);
+  return c.json({ ok: true, modelCount: models.length, credits });
 });
 
 // ---------------------------------------------------------------------------

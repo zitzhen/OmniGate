@@ -86,6 +86,7 @@
     if (!reload) return;
     if (tab === "overview") loadOverview();
     if (tab === "workbuddy") loadWorkBuddy();
+    if (tab === "trae") loadTrae();
     if (tab === "keys") loadKeys();
     if (tab === "upstreams") loadUpstreams();
     if (tab === "conversations") loadConversations();
@@ -137,6 +138,7 @@
         ["累计请求 / 错误", `${s.total.requests} / ${s.total.errors}`, s.total.errors > 0 ? errorJumpLink : ""],
         ["WorkBuddy 国内可用", `${c.cnActive} / ${c.cnAccounts}`, ""],
         ["WorkBuddy 国际可用", `${c.aiActive} / ${c.aiAccounts}`, ""],
+        ["Trae 国内可用", `${c.traeActive ?? 0} / ${c.traeAccounts ?? 0}`, ""],
         ["活跃密钥 / 通用上游", `${c.apiKeys} / ${c.upstreams}`, ""],
       ]
         .map(([k, v, subHtml]) => `<div class="stat-card"><div class="stat-label">${esc(k)}</div><div class="stat-val">${esc(v)}</div>${subHtml ? `<div class="stat-sub">${subHtml}</div>` : ""}</div>`)
@@ -337,6 +339,59 @@
       } catch (err) {
         toast(err.message);
       }
+      return;
+    }
+
+    const traeRefreshBtn = e.target.closest("[data-trae-refresh]");
+    if (traeRefreshBtn) {
+      const edition = traeRefreshBtn.dataset.traeRefresh;
+      try {
+        const r = await api(`/trae/${edition}/refresh`, { method: "POST" });
+        const errHint = r.credits?.errors?.length ? `（失败：${r.credits.errors[0]}）` : "";
+        toast(`刷新完成：${r.modelCount} 个模型，积分成功 ${r.credits.ok}${errHint}`);
+        loadTrae();
+      } catch (err) {
+        toast(err.message);
+      }
+      return;
+    }
+
+    const traeTestBtn = e.target.closest("[data-trae-test]");
+    if (traeTestBtn) {
+      try {
+        const r = await api(`/trae/${traeTestBtn.dataset.traeTest}/accounts/${encodeURIComponent(traeTestBtn.dataset.id)}/test`, { method: "POST" });
+        toast(r.ok ? `测试通过 (${r.result.model})` : `测试失败：${r.result.message}`);
+        loadTrae();
+      } catch (err) {
+        toast(err.message);
+      }
+      return;
+    }
+
+    const traeToggleBtn = e.target.closest("[data-trae-toggle]");
+    if (traeToggleBtn) {
+      try {
+        await api(`/trae/${traeToggleBtn.dataset.traeToggle}/accounts/${encodeURIComponent(traeToggleBtn.dataset.id)}`, {
+          method: "PATCH",
+          body: JSON.stringify({ disabled: traeToggleBtn.dataset.disabled === "true" }),
+        });
+        loadTrae();
+      } catch (err) {
+        toast(err.message);
+      }
+      return;
+    }
+
+    const traeDelBtn = e.target.closest("[data-trae-del]");
+    if (traeDelBtn) {
+      if (!confirm("确定删除此 Trae 账号？")) return;
+      try {
+        await api(`/trae/${traeDelBtn.dataset.traeDel}/accounts/${encodeURIComponent(traeDelBtn.dataset.id)}`, { method: "DELETE" });
+        toast("已删除");
+        loadTrae();
+      } catch (err) {
+        toast(err.message);
+      }
     }
   });
 
@@ -357,6 +412,89 @@
       $("wb-nickname").value = "";
       toast("导入成功");
       loadWorkBuddy();
+    } catch (err) {
+      toast(err.message);
+    }
+  });
+
+  // -------------------------------------------------------------------------
+  // Trae CN
+  // -------------------------------------------------------------------------
+  function fmtExpiry(ms) {
+    if (!ms || ms <= 0) return "-";
+    const d = new Date(ms);
+    if (Number.isNaN(d.getTime())) return "-";
+    return d.toLocaleString("zh-CN", { hour12: false });
+  }
+
+  async function loadTrae() {
+    try {
+      const data = await api("/trae/cn/accounts");
+      renderTraeList(data.accounts || []);
+    } catch (err) {
+      $("trae-list-cn").innerHTML = `<p class="error-text">${esc(err.message)}</p>`;
+    }
+  }
+
+  function renderTraeList(accounts) {
+    const el = $("trae-list-cn");
+    if (!accounts.length) {
+      el.innerHTML = `<p class="muted">暂无 Trae CN 账号，请在下方粘贴凭证导入。</p>`;
+      return;
+    }
+    el.innerHTML = `<table>
+      <thead><tr><th>账号</th><th>状态</th><th>Token 过期</th><th>积分 / 模型</th><th>操作</th></tr></thead>
+      <tbody>
+        ${accounts
+          .map((a) => {
+            const statusPill = a.disabled
+              ? `<span class="pill warn">已停用</span>`
+              : a.cooling
+                ? `<span class="pill err">冷却 ${Math.ceil(a.cooldownRemainingMs / 1000)}s</span>`
+                : a.expired && !a.hasRefreshToken
+                  ? `<span class="pill err">已过期</span>`
+                  : `<span class="pill ok">正常</span>`;
+            const credits = a.credits?.remaining !== undefined ? `余 ${a.credits.remaining}` : "-";
+            const refreshTag = a.hasRefreshToken ? "自动续期" : "无续期 Token";
+            const errLines = [
+              a.lastError,
+              a.catalogError ? `目录: ${a.catalogError}` : "",
+              a.creditsError ? `积分: ${a.creditsError}` : "",
+            ].filter(Boolean);
+            const err = errLines.length
+              ? `<div class="small-text error-text">${esc(errLines.join(" | ").slice(0, 140))}</div>`
+              : "";
+            return `<tr>
+              <td><div>${esc(a.nickname || a.id)}</div><div class="small-text muted">${esc(a.id)}</div>${err}</td>
+              <td>${statusPill}</td>
+              <td><div>${esc(fmtExpiry(a.expiresAtMs))}</div><div class="small-text muted">${esc(refreshTag)}</div></td>
+              <td>${esc(credits)} / ${a.modelCount} 模型</td>
+              <td class="actions">
+                <button class="btn small" data-trae-test="cn" data-id="${esc(a.id)}">测试</button>
+                <button class="btn small" data-trae-toggle="cn" data-id="${esc(a.id)}" data-disabled="${!a.disabled}">${a.disabled ? "启用" : "停用"}</button>
+                <button class="btn small danger" data-trae-del="cn" data-id="${esc(a.id)}">删除</button>
+              </td>
+            </tr>`;
+          })
+          .join("")}
+      </tbody>
+    </table>`;
+  }
+
+  $("trae-import-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    try {
+      const r = await api("/trae/cn/accounts", {
+        method: "POST",
+        body: JSON.stringify({
+          credential: $("trae-credential").value.trim(),
+          nickname: $("trae-nickname").value.trim() || undefined,
+        }),
+      });
+      $("trae-credential").value = "";
+      $("trae-nickname").value = "";
+      toast(`导入成功：${r.account.nickname || r.account.id}`);
+      loadTrae();
     } catch (err) {
       toast(err.message);
     }
@@ -551,7 +689,7 @@
       const data = await api("/upstreams");
       const list = data.upstreams || [];
       $("upstreams-list").innerHTML = !list.length
-        ? `<p class="muted">暂无通用上游（WorkBuddy 内置 wb-cn / wb-ai 无需在此添加）</p>`
+        ? `<p class="muted">暂无通用上游（内置 wb-cn / wb-ai / trae-cn 无需在此添加）</p>`
         : `<table>
           <thead><tr><th>Alias</th><th>Base URL</th><th>Key</th><th>状态</th><th>操作</th></tr></thead>
           <tbody>
