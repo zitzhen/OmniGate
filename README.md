@@ -7,7 +7,7 @@
 - **多账号池（Cloudflare Durable Objects SQLite / Docker 本地 SQLite）**：会话亲和（保住 prompt cache）、失败自动换号、指数退避冷却、瞬时风控原地重试、Token 自动续期、模型目录缓存
 - **完整流式与非流式兼容**：`stream: true` SSE 透传；`stream: false` 自动将上游 SSE 聚合为标准 `chat.completion` JSON
 - **加密对话记录（D1 / SQLite）**：使用 `SECRET`（AES-256-GCM）加密存储对话，支持 30 天自动清理开关、自定义保留天数、Aperture 图形化阅读与导出、以及管理员手动单条/全量删除
-- **单管理员精简面板**：`ADMIN_KEY` 保护的管理 API + 无构建单页控制台（账号链接登录/Token 导入、API Key 配额/并发/积分控制、通用上游、对话查看）
+- **单管理员精简面板**：`ADMIN_KEY` 保护的管理 API + 无构建单页控制台（账号链接登录/Token 导入、[API Key 配额/并发/积分控制](docs/quota-and-billing.md)、通用上游、对话查看）
 
 > [!WARNING]
 > WorkBuddy 私有接口为非官方协议，存在上游规则漂移及账号风控封禁风险；Cloudflare Workers 出口为数据中心 IP，比本地家宽更易触发拦截。如对出口 IP 敏感，推荐采用下方 **Docker 自部署** 并结合本地网络或代理使用。请仅使用自己的测试账号并遵守上游服务条款。
@@ -100,6 +100,9 @@ npm run deploy
 打开部署后的域名，输入 `ADMIN_KEY` 登录管理面板：
 1. 在 **WorkBuddy 账号** 页点击「链接登录」或手动导入 Token（也可在 **通用上游** 页添加任意 OpenAI 兼容上游）。
 2. 在 **API 密钥** 页创建一把 `sk-og-...` 密钥（可选绑定默认上游，如 `wb-cn`、`wb-ai` 或自定义 alias）。
+
+> [!TIP]
+> 配置 API Key 限额前，建议阅读 [API Key 配额、限流与积分计费说明](docs/quota-and-billing.md)，了解原始 Token 统计与积分折算（免费模型 0 倍率、Prompt 缓存 0.1 折、后置扣费与并发上限等）的差异，避免误配置。
 
 ## 路由规则
 
